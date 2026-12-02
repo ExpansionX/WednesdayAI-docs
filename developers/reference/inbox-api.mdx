@@ -9,7 +9,8 @@ title: "Inbox API"
 # Inbox API
 
 The inbox plugin exposes a versioned, consumer-grade client API over the gateway WebSocket:
-`inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, and `inbox.v1.capabilities`. The
+`inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, and `inbox.v1.capabilities`, plus
+the operator-only `inbox.v1.prefilterStatus`. The
 methods are registered by the inbox plugin (`extensions/inbox`) via
 `api.registerGatewayMethod` and dispatched like any other gateway method.
 
@@ -23,8 +24,9 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
 
 - `inbox.v1.list`, `inbox.v1.thread`, and `inbox.v1.capabilities` require
   `operator.sessions.read` (narrow) or operator scopes; `inbox.v1.action` requires
-  `operator.sessions.write` or operator scopes. Unclassified methods fail closed to
-  `operator.admin`.
+  `operator.sessions.write` or operator scopes. `inbox.v1.prefilterStatus` requires
+  `operator.read` and is never admitted to narrow callers. Unclassified methods fail closed
+  to `operator.admin`.
 - Ownership follows the authorization-binding decision (D8): the inbox store is
   session-less, so each ingesting `(source, account_id)` is bound to a user principal in
   `inbox_account_owners`. Bindings are managed with `wednesdayai inbox owners bind|unbind`
@@ -149,16 +151,52 @@ declaration waits for the next one. Tolerant readers must accept the field's pre
 (and treat an absent `caller` as `null` — older gateways never send it); validators pinned
 to the generated schema cannot read the new field until then.
 
+### `inbox.v1.prefilterStatus`
+
+Params: none (empty object). Operator scopes only.
+
+Result: the deterministic classification prefilter state (ADR 2443) plus the classification
+health fields (ADR 2637):
+
+- `mode`: `"off"`, `"shadow"` or `"on"` (`inbox.classify.prefilter`).
+- `active`: `"all"` or the allowlisted signal ids (`inbox.classify.prefilterSignals`).
+- `gated`: `Array<{ signal, rules: string[] }>` — the active signals that enabled user or
+  correction-learned rules keep from short-circuiting, in signal order. See
+  [Prefilter](/users/cli/inbox#prefilter).
+- `history`: `{ default: { mode, days? }, accounts: Array<{ source, accountId, key, mode,
+days?, linkedAt, pending, skippedHistory, done }> }` — each known account's resolved
+  history policy (`key` is the matched `inbox.classify.history.accounts` key or `"default"`),
+  the time the inbox first ingested it (`linkedAt`, ms epoch), and its inbound,
+  non-deleted item counts per classify state. See [History](/users/cli/inbox#history).
+- `models`: `Array<{ role, provider, model, status, contextWindow? }>` — `role` is `model`,
+  `smallModel` or `mediumModel`; `status` is `ok`, `unknown-model` (the provider is declared
+  in `models.providers` without this model) or `unverified` (the provider is not declared).
+- `tierThreshold`: `{ chars, basis }` — the small/medium tier boundary and where it came
+  from: `config`, `context-window` or `default`.
+
+Older gateways return only `mode`, `active` and `gated`. `wednesdayai doctor` calls the
+method whenever the gateway is healthy, prints the gated signals when the prefilter is `on`,
+and prints the classification note.
+
 ## Item shape
 
 Every serialized item includes: `id`, `source`, `accountId`, `sourceId`, `threadKey`,
 `direction` (`in` / `out`), `sender`, `recipient`, `subject`, `preview`, `labels`
 (source-native label names, e.g. Gmail's — distinct from `category`, the inbox
 classification taxonomy), `ts` (ms epoch), `sourceReadState`, `category`, `policyFlag`,
+`categorySource` (`rule` for a model verdict, `prefilter`, `manual`, `policy`, or `null`),
+`categorySignal` (the prefilter signal, or `null`), `classifyState` (`pending`,
+`skipped-history` or `done`), `classifiedAt` (ms epoch of the verdict, or `null` when not
+yet classified or classified before the field existed), `classifyModel`
+(`"<provider>/<model>"` of a model verdict, or `null`),
 `deleted` (boolean — the source deleted this item; the row is retained as a tombstone,
 never erased), `deletedAt` (first tombstone timestamp, ms epoch, or `null`), `archived`
 (boolean — this item is archived; archived items are excluded from `unreadTotal` and
 `caller.accounts[].unread`), and `availableActions: string[]`.
+
+Wire-schema note: the five classification provenance fields (`categorySource` through
+`classifyModel`) are declared as optional properties of `InboxItemDto` (gateway contract
+3.27). Gateways before 3.27 omit them; readers should treat an absent field as `null`.
 
 `sender`, `recipient`, `subject`, and `preview` are raw sender-controlled UTF-8. Any
 consumer feeding them into a model context MUST apply its own untrusted-content fencing —
@@ -219,12 +257,18 @@ removes existing rows.
 
 ## Source enablement
 
-Inbox ingestion is opt-in: dual-capable channel sources (e.g. bluebubbles, discord,
-whatsapp-web) ingest into the inbox only with `inbox.sources.<id>.enabled: true`; dedicated
-inbox-only sources (gmail, ms365) are enabled by their existing `hooks.gmail` /
-`inbox.ms365` config block — no `inbox.sources` key is required or read for them.
+Inbox ingestion is opt-in per account: dual-capable channel accounts (whatsapp, bluebubbles,
+discord) ingest into the inbox only with account mode `"inbox"`
+(`channels.<ch>.accounts.<id>.mode: "inbox"` or the channel root `mode`; see
+[Account mode](/admin/channels/channel-routing#account-mode)). An inbox-mode account never chats.
+Dedicated inbox-only sources (gmail, ms365) are enabled by their existing `hooks.gmail` /
+`inbox.ms365` config block — no `mode` or `inbox.sources` key applies to them.
 
-For whatsapp-web specifically: with the source enabled, every chat on the linked account
+At startup the gateway log names the enabled channel sources once:
+`inbox channel-source ingest enabled for: <ids|none>`. Dedicated sources
+are not listed on that line.
+
+For whatsapp specifically: on an inbox-mode account, every chat on the linked account
 (both live messages and history batches) is ingested, `unread` state tracks the phone
 (read receipts stop for history and group traffic; phone `chats.update` unread-count
 clears are mirrored as chat-level read marks), and `reply` / `mark-read` become available
@@ -252,7 +296,7 @@ classify-on-ingest, no next-turn side effects).
 | Flag        | Notes                                                                            |
 | ----------- | -------------------------------------------------------------------------------- |
 | `--source`  | required: `gmail`, `ms365`, `bluebubbles`, or `whatsapp-web` (alias: `whatsapp`) |
-| `--account` | backfill one account (default: all enabled accounts, walked sequentially)        |
+| `--account` | backfill one account (default: all inbox-mode accounts, walked sequentially)     |
 | `--since`   | ISO timestamp lower bound; only items newer than it are pulled                   |
 | `--all`     | force a fresh full walk (any persisted checkpoint is overwritten)                |
 | `--convert` | re-render stored rows from stored data instead of fetching (gmail, ms365 only)   |
@@ -283,7 +327,9 @@ progress line per account (`pages`, `scanned`, `inserted`) and a final summary p
 account (`scanned`, `inserted`, `updated`, `tombstoned`, `resumed` vs `fresh walk`).
 
 A precondition or fetch failure — source not enabled, source not configured, unknown source,
-account not enabled for the source, invalid `--since`, or a missing transport — prints one
+an account not in inbox mode (channel-backed sources report
+`account "<ch>:<id>" is not in inbox mode`; dedicated sources report
+`account not enabled for the source`), invalid `--since`, or a missing transport — prints one
 line to stderr with no stack trace and exits with status 1 (for example,
 `inbox source bluebubbles is not enabled`). Each committed page advances the checkpoint, so
 the next run resumes where the walk stopped.
@@ -320,7 +366,7 @@ concurrently, the same pair may not (two runs would race the same rows, and two 
 the same checkpoint). Finished runs stay queryable; the last 20 are retained.
 
 Errors: unknown source (names the supported ids), source not enabled, an `accountId`
-outside the enabled list (names the enabled accounts), an invalid `since` timestamp,
+outside the inbox-mode list (names the inbox-mode accounts), an invalid `since` timestamp,
 `since`+`all` together, `mode: "convert"` with `since` or `all`, `mode: "convert"` on a
 source other than gmail or ms365, and a conflict error when the `(source, accountId)` pair
 already has a running run.
@@ -347,11 +393,14 @@ before a backfilled id is inserted applies at upsert, so the row lands deleted w
 tombstone timestamp (counted as `tombstoned` in progress). Backfill itself never calls
 source deletion APIs.
 
-Backfilled inbound rows land unclassified and are picked up by the existing classify
-retry sweep — unchanged: rows older than 60 seconds become eligible, whole-backlog
-passes keyset-page 200 rows at a time, and a full analysis queue ends a pass without
-consuming any item's attempt budget. After a large backfill, live classification
-degrades to the sweep's cadence until the backlog drains; no item is lost.
+Backfilled inbound rows land unclassified. By default they are history (message `ts` before
+the account's first ingest minus 10 minutes): the next sweep pass marks them
+`skipped-history`, and they are never sent to a model. `inbox.classify.history` opts an
+account or source in (see [History](/users/cli/inbox#history)). Opted-in rows are picked up by the
+classify retry sweep: rows older than 60 seconds become eligible, passes keyset-page 200 rows
+at a time, and a full analysis queue makes the pass wait for a free slot without consuming
+any item's attempt budget. After a large opted-in backfill, live classification degrades to
+the sweep's cadence until the backlog drains; no item is lost.
 
 ## Versioning
 

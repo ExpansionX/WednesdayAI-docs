@@ -339,7 +339,7 @@ When the linked self number is also present in `allowFrom`, WhatsApp self-chat s
 
     Self-chat turns skip read receipts even when globally enabled.
 
-    Inbox exception: when the whatsapp-web inbox source is enabled (see
+    Inbox exception: when the account runs in inbox mode (see
     [Inbox ingestion](#inbox-ingestion-whatsapp-web-source)), read receipts are
     suppressed for history appends and group messages so the bot never wipes the phone's
     unread state; DMs that pass access control keep their auto receipts.
@@ -441,14 +441,19 @@ Behavior notes:
 
 ## Inbox ingestion (whatsapp-web source)
 
-The inbox plugin can store every chat on the linked account as a `whatsapp-web` inbox
-source. It is opt-in and disabled by default:
+The inbox plugin can store every chat on an account in the inbox. An account becomes an
+inbox source with `mode: "inbox"` (see
+[Account mode](/admin/channels/channel-routing#account-mode)); a personal account next to the bot
+account in channel mode is the typical shape:
 
 ```json5
 {
-  inbox: {
-    sources: {
-      "whatsapp-web": { enabled: true },
+  channels: {
+    whatsapp: {
+      accounts: {
+        default: { allowFrom: ["+15555550123"] }, // bot, channel mode
+        personal: { mode: "inbox" }, // personal, inbox only
+      },
     },
   },
   plugins: {
@@ -467,9 +472,10 @@ Restart the gateway for the change to take effect.
 
 Behaviour:
 
-- Every non-status message on the linked account — DMs and groups, live messages and
-  history batches — is ingested into the inbox store; inbox ingestion is governed by its
-  own enablement, not by the channel's `dmPolicy`/`groupPolicy`.
+- Every non-status message on the inbox-mode account — DMs and groups, live messages and
+  history batches — is ingested into the inbox store. The account never chats: no agent
+  replies, no pairing, and no automatic read receipts come from it (see
+  [Account mode](/admin/channels/channel-routing#account-mode)).
 - `reply` and `mark-read` are default-deny; list them under the grants above. `reply`
   always asks for operator approval first, and honours the channel's outbound `allowFrom`
   policy — replying to a DM outside `allowFrom` fails with the channel's error. Group
@@ -477,13 +483,39 @@ Behaviour:
 - `mark-read` sends a WhatsApp read receipt for that message on the phone and marks the
   inbox row read.
 - Read receipts the bot would normally send for history appends and group messages are
-  suppressed while the source is enabled, so the phone's own unread state is not wiped;
+  suppressed for an inbox-mode account, so the phone's own unread state is not wiped;
   when the phone marks a chat read, the inbox mirrors that as a chat-level read mark.
 - Read state only moves forward: a message WhatsApp re-delivers after you read it stays
   read in the inbox, and marking a chat unread on the phone is not mirrored.
 - Full history: `channels.whatsapp.syncFullHistory: true` (default `false`) requests the
   account's full message history at the next QR re-link — it has no effect until you
   re-link.
+- History depth: `channels.whatsapp.fullSyncDaysLimit` (optional integer 1–4294967295, the
+  uint32 wire bound; per-account override under `accounts.<id>`) asks the phone for that
+  many days of FULL history at the next QR link instead of the ~365-day default. It is sent
+  only with `syncFullHistory: true` and only at pairing; unset means the phone default.
+  The depth is delivered as a patch to the pinned Baileys client (`@whiskeysockets/baileys`
+  7.0.0-rc14) applied at load time by the dependency-patch hook — no Baileys code is
+  bundled into the plugin — and is also filed upstream. If the patch cannot apply (Baileys
+  upgraded without the patch), the gateway logs one warning and runs unpatched: linking
+  works exactly as before, just without the depth knob. The phone may still cap the depth.
+- Pairing-time history goes to the gateway's connection, not the login command's:
+  `channels login` stops once the credentials are saved, so start (or restart) the gateway
+  right after `Linked!` to receive it. The gateway logs one
+  `history sync <type>: <n> messages, oldest <time>; mapped <m>, skipped <s> (<reason> <count>, ...)`
+  line per batch it receives (reasons: `status/broadcast`, `no-content`, `duplicate`,
+  `no-key`, `no-timestamp`), and the inbox logs
+  `whatsapp-web history batch (<account>): <n> messages, <s> stored, <d> already stored, <t> tombstoned`.
+- Inbox-mode accounts store polls (`[Poll] <question>` plus one `- <option>` line each),
+  events (`[Event] <title>` with `When:`/`Where:` lines) and video notes
+  (`<media:video-note>`) as inbox items. Reactions and system notices are still skipped.
+- Each gateway connection logs
+  `[<account>] connected: version <v> (<source>), browser [...], fullHistory <true|false>, inbox feed <attached|off>`,
+  and a successful QR link logs `WhatsApp paired with client ...` with the same fields. A
+  full-history link shows `"Desktop"` in the browser tuple and `fullHistory true`.
+- The linked device shows as `WednesdayAI` on the phone (for example "WhatsApp on Google
+  Chrome (WednesdayAI)"). A device linked before this name change keeps its old `openclaw`
+  name until you re-link it.
 
 Backfill older history on demand:
 
@@ -581,6 +613,18 @@ Restart the gateway for the change to take effect.
 
   </Accordion>
 
+  <Accordion title="Login fails before any QR">
+    Symptom: `channels login` prints
+    `WhatsApp closed the connection before sending a QR (...)`, followed by the likely cause,
+    whether a stored session still exists, and the client version and identity used.
+
+    A `428` here means WhatsApp rejected the client before pairing. Run
+    `wednesdayai plugins doctor`, update the WhatsApp plugin if it reports a mismatch, and
+    retry. Other codes usually mean the host cannot reach `web.whatsapp.com`. A failed login
+    never clears stored credentials; the message says whether the account still has a session.
+
+  </Accordion>
+
   <Accordion title="No active listener when sending">
     Outbound sends fail fast when no active gateway listener exists for the target account.
 
@@ -616,7 +660,7 @@ High-signal WhatsApp fields:
 - delivery: `textChunkLimit`, `chunkMode`, `chunkNewlinePacking`, `mediaMaxMb`, `sendReadReceipts`, `ackReaction`
 - delivery target: `defaultTo`
 - message behavior: `debounceMs`, `messagePrefix`, `selfChatMode`
-- history: `syncFullHistory`
+- history: `syncFullHistory`, `fullSyncDaysLimit`
 - multi-account: `accounts.<id>.enabled`, `accounts.<id>.authDir`, account-level overrides
 - operations: `configWrites`, `debounceMs`, `web.enabled`, `web.heartbeatSeconds`, `web.reconnect.*`
 - session behavior: `session.dmScope`, `historyLimit`, `dmHistoryLimit`, `dms.<id>.historyLimit`

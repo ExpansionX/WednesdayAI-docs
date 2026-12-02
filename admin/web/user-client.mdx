@@ -142,6 +142,15 @@ prefix: `/client/`, `/client/config.json`, `/client/assets/...`. A request for t
 redirects to `/client/`, and paths outside the prefix are not handled at all. The bundle uses
 relative asset URLs, so no rebuild is needed.
 
+The index also answers deep client routes such as `/client/apps/notes/full`. There, the relative
+URLs would resolve under `/client/apps/notes/`, and the page would fail to load. So the server
+adds `<base href="/client/" />` to the top of `<head>` on every index response. The value is the
+configured base path, never anything from the request. For the browser to honour that element,
+the `Content-Security-Policy` sends `base-uri 'self'` instead of `'none'`. This relaxes nothing
+beyond the page's own origin: a `<base>` can point only at this origin, and `script-src 'self'` is
+unchanged. The gateway route does the same under its base path. A CDN or nginx host must do both
+too (see [Rules the host must follow](#rules-the-host-must-follow)).
+
 ## Container
 
 The image builds the bundle and runs the standalone server. Build from the **repository root**, not
@@ -212,6 +221,10 @@ console at the gateway root. Restart the gateway after changing `gateway.webClie
   named window and read its granted permission either. Verify with:
   `curl -sI https://gateway.example.com/v2/client/ | grep -i permissions-policy` (shows
   `geolocation=(self)`) versus the same request to the canvas host (shows `geolocation=()`).
+- The index, on every client route under `basePath`, carries `<base href="<basePath>/" />`, and
+  the route's `Content-Security-Policy` sends `base-uri 'self'` instead of `'none'`, so a reload
+  of a deep route such as `/v2/client/apps/notes/full` still loads the bundle (see
+  [Serving under a subpath](#serving-under-a-subpath)). The Control UI keeps `base-uri 'none'`.
 
 <Note>
 **Upgrading from an earlier build.** The default `basePath` used to be `/client`. On a deployment
@@ -416,13 +429,14 @@ Methods the client calls with `operator.sessions.write`:
 | `sessions.steer`           | While a reply streams, Send (or Enter on desktop) adds to the current turn (`inject`, falling back to `queue`). With a file attached, Send queues (`queue`). Send after reply and desktop Ctrl/Cmd+Enter queue. On touch devices Enter inserts a newline and Ctrl/Cmd+Enter does what Send does. A steer can carry the same optional `location` object as `chat.send`. Transient connection errors are retried within a 60 s window, keeping the same idempotency key so the gateway's dedupe still applies. A dictated auto-send finishing while a reply streams takes this same route                                                                                                                                                                                                                                       |
 | `sessions.patch`           | Rename, model, Think, Send reasoning and archive state. Only `label`, `model`, `thinkingLevel`, `reasoningLevel` and `archived`; any other field is refused                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `sessions.title.prepare`   | Suggest a title                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `talk.session.create`      | Start Dictate (`transcription`) or Voice mode (`stt-tts`, or `realtime` — the operator-chosen speech-to-speech engine). Refused while `talk.conversation.enabled` is false; a `realtime` create is also refused while `talk.conversation.engine` is not `"realtime"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `talk.session.create`      | Start Dictate (`transcription`) or Voice mode (`stt-tts`, or `realtime` — the operator-chosen speech-to-speech engine). Voice mode carries the optional `readMode` and `speed` when the user picked them (see [Voice and audio settings](#voice-and-audio-settings)). Refused while `talk.conversation.enabled` is false; a `realtime` create is also refused while `talk.conversation.engine` is not `"realtime"` …                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `talk.session.appendAudio` | Stream microphone audio into that session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `talk.session.bargeIn`     | Report a local interruption while reply speech is playing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `talk.session.mark`        | Acknowledge played reply audio, in milliseconds of audio played for that turn. Realtime sessions send a session-monotonic timestamp (the bridge's playback tracker rejects backwards timestamps); cascaded sessions keep the played-audio offset the relay maps through its alignment timeline                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `talk.session.update`      | Push a changed read mode / synthesis speed to the live Voice session, so it applies from the session's next synthesised clause (see [Voice and audio settings](#voice-and-audio-settings))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `talk.session.cancelTurn`  | Cancel the current voice turn                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `talk.session.close`       | End Dictate or Voice mode                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `tts.speak`                | The **Read aloud** button on replies, and the **Read replies aloud** auto-read toggle: synthesize reply text into inline audio to play. Auto-read speaks a streaming reply sentence by sentence, so one reply can produce several `tts.speak` requests, each under the advertised `maxTextLength`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `tts.speak`                | The **Read aloud** button on replies, the **Read selection** action, and the **Read replies aloud** auto-read toggle: synthesize reply text into inline audio to play. Read aloud and Read selection carry the optional `readMode` and `speed` when the user picked them (see [Voice and audio settings](#voice-and-audio-settings)). Auto-read speaks a streaming reply sentence by sentence, so one reply can produce several `tts.speak` requests, each under the advertised `maxTextLength`                                                                                                                                                                                                                                                                                                                               |
 | `identity.link.claim`      | Redeeming a `/link` code in the **Linked accounts** dialog: links `<channel>:<id>` to this person and approves the pairing code. Rate limited per device and per person (see [Identities](/admin/gateway/identity#proofs-of-control))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `identity.logout`          | **Log out**: removes the paired device server side, unlinks its `device:<deviceId>` value and clears the browser credential and keypair                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
@@ -697,6 +711,37 @@ while auto-read is on. The **Share location** toggle stores `1` or `0` under
 gateway-side default for either; an operator-level per-assistant auto-read default is tracked as
 finding #1347. See ADR 0121 for what the location toggle sends.
 
+### Voice and audio settings
+
+The account menu's **Voice & audio** section (and the composer's playback chip) control how
+speech sounds. All of it is browser-local: one JSON document under
+`openclaw.web.voice-audio:<encodedGatewayUrl>:<clientId>` holds the read mode, volume and speed
+per gateway URL and client ID, with clamped defaults (`gain` 1, `speed` 1) when the key is
+missing, invalid or unreadable. There is no gateway-side default and nothing is synced to the
+account.
+
+- **Read mode** (account menu only): **Literal**, **Human** (default) or **Hybrid**. A chosen
+  mode is sent as `readMode` on the next `tts.speak` and Voice session create; when the user has
+  not picked one, nothing is sent and the gateway's `messages.tts.naturalize` setting decides -
+  the UI shows **Human** selected because that is what the server default resolves to. See
+  [Read modes](/users/tts#read-modes) for what each mode does.
+- **Volume boost**: a 50 to 300 percent slider applied as client-side playback gain; values clamp
+  to 50 to 300 percent, and the playback output chain limits the signal so boosted audio stays
+  unclipped. Applied to Read aloud playback and Voice mode playback as soon as it changes.
+- **Speed**: a 0.75 to 2 times slider (step 0.25) sent as `speed` on synthesis requests. Speed is
+  provider-native with natural pitch - the Kokoro provider honours it, other providers ignore it
+  for now. In Read aloud it applies from the next chunk the gateway synthesizes. In Voice mode a
+  speed or read-mode change is pushed to the live session as `talk.session.update` and applies
+  from the session's next synthesised clause (clauses already synthesised keep their settings);
+  with no live voice session the values ride the next `talk.session.create` instead.
+- The **playback chip** in the composer (beside the auto-send pause chip, labelled with the
+  current speed, for example `1×`) offers the volume and speed sliders without the read mode; the
+  account menu owns that choice.
+
+**Read selection**: with text selected inside one assistant reply, the reply's actions row grows
+a **Read selection** control that reads only the selected text through the same Read aloud
+engine. Reading a section means selecting it; there is no separate per-heading control.
+
 Composer drafts and unsent sends are `localStorage` on the device too, not gateway state: drafts
 under `openclaw-user-client:draft:<sessionKey>` (empty-state composer: `...:draft:@new`, 7-day
 expiry) and the send outbox under `openclaw-user-client:outbox:v1` (24-hour expiry). A draft or
@@ -756,13 +801,12 @@ enabling the preference shows nothing because the transcript has no reasoning co
 
 Some controls are drawn but switched off, with a tooltip naming the tracked finding that enables
 them. Selecting one sends nothing to the gateway. They are: the **Feedback** and **Regenerate**
-actions on replies; **Settings** and **Keyboard shortcuts** in the account menu. **Add extension**
-cites the extension marketplace item (GitHub #1331) instead; **Feedback**, **Regenerate**,
-**Settings** and **Keyboard shortcuts** cite their own tracked finding (GitHub #696-#700) instead.
-**Memory** and **Calendar** are no longer fixed to this list: they turn on when the operator
-allowlists a chat UI plugin that provides those panels - see
-[Chat UI plugins](/developers/plugins/chat-ui). Without such a plugin they stay dimmed, citing the chat
-panels item (GitHub #634). The assistant picker, per-assistant colour,
+actions on replies; **Settings** and **Keyboard shortcuts** in the account menu. Each cites its
+own tracked finding (GitHub #696-#700). The sidebar draws no switched-off entries (ADR 2916): its
+**Apps** list shows only what the gateway provides, in one A–Z order by name: **Inbox** when the
+gateway serves the inbox family, **Orca** when the user holds an enabled Orca grant, and the
+panels of allowlisted chat UI plugins - see [Chat UI plugins](/developers/plugins/chat-ui). Installing
+extensions from the client (the marketplace) stays GitHub #1331. The assistant picker, per-assistant colour,
 session filter and search, paging past the first page, the model switcher and Think, queue/steer
 while a reply streams, rename and Suggest, and replying to a message are live (client-chat-v3
 P2). Replies appearing on every open device without a reload, the busy and unread indicators,
@@ -818,7 +862,7 @@ If you serve the bundle yourself (CDN, nginx, object storage), reproduce what
 | Path                                                                               | Response                                                                                                                                           |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/config.json`                                                                     | your generated config, `Cache-Control: no-store`                                                                                                   |
-| `/index.html` and SPA routes                                                       | `index.html`, `Cache-Control: no-cache`                                                                                                            |
+| `/index.html` and SPA routes                                                       | `index.html` with `<base href="<mount>/" />` first in `<head>`, `Cache-Control: no-cache`                                                          |
 | `/assets/*` (hashed filenames)                                                     | the file, `Cache-Control: public, max-age=31536000, immutable`                                                                                     |
 | `/assets/*` that does not exist                                                    | `404` - never the SPA shell                                                                                                                        |
 | `/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png` | the file from the bundle root - the manifest as `application/manifest+json`, the icons as `image/png`; a missing one is `404`, never the SPA shell |
@@ -832,12 +876,18 @@ with everything else and keep the manifest's `application/manifest+json` media t
 tablet home screen (see
 [Using the web client](/admin/web/using-the-web-client#install-the-web-client-on-your-home-screen)).
 
+Whatever the mount point (`/` at the root, `/client/` under a prefix), the `<base href>` in
+`index.html` must name it, ending in `/`: a reload of a deep route such as `/apps/notes/full`
+otherwise loads `assets/` and `config.json` from the wrong directory.
+
 Send these headers on every response:
 
 - `Content-Security-Policy` with `frame-ancestors 'none'`, `script-src 'self'`, `font-src 'self'`
-  (the bundled fonts load from the same origin), and `connect-src` listing `'self'` plus the
-  gateway origin with its `ws:`/`wss:` scheme and its `http:`/`https:` one - attachments upload
-  over `POST /v2/uploads` (see [Attachment uploads over HTTP](#attachment-uploads-over-http))
+  (the bundled fonts load from the same origin), `base-uri 'self'` (so the browser honours the
+  index's `<base>`; see [Serving under a subpath](#serving-under-a-subpath)), and `connect-src`
+  listing `'self'` plus the gateway origin with its `ws:`/`wss:` scheme and its `http:`/`https:`
+  one - attachments upload over `POST /v2/uploads` (see
+  [Attachment uploads over HTTP](#attachment-uploads-over-http))
 - `X-Frame-Options: DENY`
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: no-referrer`
