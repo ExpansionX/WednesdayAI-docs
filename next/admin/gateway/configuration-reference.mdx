@@ -2503,6 +2503,11 @@ WednesdayAI uses the pi-coding-agent model catalog. Add custom providers via `mo
 - `models.providers.*.authHeader`: force credential transport in the `Authorization` header when required.
 - `models.providers.*.baseUrl`: upstream API base URL.
 - `models.providers.*.headers`: extra static headers for proxy/tenant routing.
+- `models.providers.*.attributionHeaders`: send the five `x-wai-*` cost-attribution headers on
+  this provider's model calls. Default `true` for proxy providers (provider ids `bifrost` and
+  `litellm`, and any custom provider whose `baseUrl` host differs from its vendor default),
+  `false` for direct vendor APIs; set it explicitly to `true` or `false` to override in either
+  direction. See [Cost attribution headers](#cost-attribution-headers) below.
 - `models.providers.*.models`: explicit provider model catalog entries.
 - `models.providers.*.models.*.compat.supportsDeveloperRole`: optional compatibility hint. For `api: "openai-completions"` with a non-empty non-native `baseUrl` (host not `api.openai.com`), WednesdayAI forces this to `false` at runtime. Empty/omitted `baseUrl` keeps default OpenAI behavior.
 - `models.bedrockDiscovery`: Bedrock auto-discovery settings root.
@@ -2512,6 +2517,42 @@ WednesdayAI uses the pi-coding-agent model catalog. Add custom providers via `mo
 - `models.bedrockDiscovery.refreshInterval`: polling interval for discovery refresh.
 - `models.bedrockDiscovery.defaultContextWindow`: fallback context window for discovered models.
 - `models.bedrockDiscovery.defaultMaxTokens`: fallback max output tokens for discovered models.
+
+### Cost attribution headers
+
+When `models.providers.*.attributionHeaders` is enabled for a provider, WednesdayAI sends five
+cost-attribution headers on that provider's model calls so the gateway (Bifrost) can attribute
+cost below the virtual key:
+
+| Header          | Value                                                                    |
+| --------------- | ------------------------------------------------------------------------ |
+| `x-wai-kind`    | `core`, `service` or `extension`                                         |
+| `x-wai-name`    | calling service or plugin id (`[a-z0-9._-]`, 1–64 bytes)                 |
+| `x-wai-purpose` | call purpose (`[a-z0-9._-]`, 1–64 bytes)                                 |
+| `x-wai-agent`   | opaque agent id when the call has one (valid UTF-8, 1–64 bytes)          |
+| `x-wai-user`    | hashed user id only — a 32-hex digest; never a raw id, username or email |
+
+Values are validate-only: an invalid or absent value omits that header and is never rewritten,
+transformed or truncated. Missing headers never block or fail a call — the gateway counts them
+as unattributed.
+
+WednesdayAI owns all five `x-wai-*` keys case-insensitively: on every dispatch any case variant
+inherited from operator `models.providers.*.headers` (`X-WAI-USER`, `X-Wai-Kind`, …) is replaced
+by the tuple value or removed, while all other operator headers pass through untouched.
+
+Defaults follow proxy-vs-direct: ON for `bifrost` and `litellm` and any custom provider whose
+`baseUrl` host differs from its vendor default host, OFF for direct vendor APIs. Explicit
+`attributionHeaders: true` / `false` overrides the default in either direction, including
+enabling headers on a direct vendor.
+
+On the OpenAI WebSocket transport (direct `openai` provider, native `api.openai.com` base URL),
+the headers ride the socket connect headers. WednesdayAI keeps one cached socket per session
+with the attribution tuple it was opened with; when the tuple changes between calls (agent,
+user or flag change) the old socket is closed and a fresh one is opened with the current tuple,
+and the first send on the fresh socket carries the full input. If a request would have to
+disturb a socket with a request already in flight, that request is served over HTTP with its
+own headers instead — no in-flight request is ever interrupted, and removing the flag
+reconnects with no `x-wai-*` headers at all.
 
 ### Provider examples
 
