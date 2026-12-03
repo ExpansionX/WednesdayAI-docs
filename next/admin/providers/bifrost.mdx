@@ -44,9 +44,11 @@ Bifrost decides which backend and model to use. WednesdayAI does not influence r
 
 ## Model guidance overlay
 
-The bifrost plugin can prepend a small system-prompt block to every run whose Bifrost alias is
+The bifrost plugin provides a small system-prompt section to runs whose Bifrost alias is
 mapped to a model family, so per-model guidance reaches chat, sub-agents, and automation
-without editing agent prompts. Enable it per alias under
+without editing agent prompts. The section is omitted when plugin hooks are disabled or the
+prompt mode is `none`, and an earlier plugin's non-empty guidance takes precedence (see
+[Plugins](/next/users/tools/plugin)). Enable it per alias under
 `plugins.entries.bifrost.config.guidance`:
 
 ```json
@@ -84,12 +86,15 @@ to the built-in default; a family with no defaults needs every role you use spel
 
 The overlay applies only to `bifrost`-provider runs whose alias is listed in `families`. When
 Bifrost reroutes an alias to a non-GLM model, remove it from `families` — the overlay turns
-off for that alias. The text is fixed per alias and role and sits above the prompt-cache
-boundary, so consecutive turns of the same role keep their cached prefix.
+off for that alias. The text is fixed per alias and role. Core renders it as the
+`## Model Guidance` section directly after the identity line (the `modelAdapter` slot,
+ADR 2632 amendment), above the prompt-cache boundary, so consecutive turns of the same role
+keep their cached prefix.
 
-Only agent runs get the block, because it is added at the `context.collect` hook. Direct plugin
-`runtime.analysis` calls do not pass through that hook, so they get no guidance even on a
-mapped alias.
+Every agent tier gets the section: the embedded runner, the CLI runner, compaction prompts,
+and the `/system-prompt` preview all resolve the registration. Direct plugin
+`runtime.analysis` calls build no system prompt, so they get no guidance even on a mapped
+alias.
 
 ## Usage dashboard
 
@@ -118,6 +123,33 @@ WednesdayAI retries that call exactly once and sends a unique
 `x-bf-cache-key: wai-bypass-<uuid>` plus `x-bf-cache-no-store: true` on the retry attempt.
 Those two headers override an operator-pinned `x-bf-cache-key` for that one attempt only, so
 the poisoned cache entry is neither read nor re-written.
+
+## Cost attribution headers
+
+WednesdayAI sends WednesdayAI-centric cost-attribution headers (`x-wai-kind`, `x-wai-name`,
+`x-wai-purpose`, `x-wai-agent`, `x-wai-user`) on model calls to Bifrost, so Bifrost can
+attribute cost below the gateway virtual key. `x-wai-kind` is `core` (agent turns,
+summary-DAG, session titles, TTS rewrites) or `extension` (plugin analysis calls);
+`x-wai-name` / `x-wai-purpose` are slug values; `x-wai-agent` is the opaque agent id when the
+call has one; `x-wai-user` is ONLY the hashed user id (a 32-hex digest from
+`resolveProviderRuntimeIdentity`) — a raw sender id, username or email never leaves the
+process. Values are validated, never rewritten: an invalid or absent value simply omits that
+header, and missing headers never block or fail a call.
+
+WednesdayAI owns all five `x-wai-*` keys case-insensitively on every dispatch: any case
+variant inherited from operator `models.providers.bifrost.headers` is replaced or removed, and
+all other operator headers pass through unchanged.
+
+The headers are on by default for Bifrost (and LiteLLM and any OpenAI-compatible provider with
+a custom `baseUrl`), off for direct vendor APIs; set
+`models.providers.bifrost.attributionHeaders: true|false` to override in either direction.
+
+Bifrost's own header-name mapping is a Bifrost-side change; until that Bifrost build ships, the
+headers are sent but not yet parsed into Bifrost's attribution fields, and calls are unaffected.
+
+Note: this section documents HTTP calls. On the OpenAI WebSocket transport (direct `openai`
+provider only), attribution rides the connect headers and is covered by the same
+`attributionHeaders` setting.
 
 ## Timeout
 

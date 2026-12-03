@@ -13,13 +13,18 @@ WednesdayAI builds a custom system prompt for every agent run. The prompt is **W
 The prompt is assembled by WednesdayAI and injected into each agent run. The default identity line is:
 
 ```text
-You are a personal assistant running inside WednesdayAI.
+# You are an AI based assistant running inside WednesdayAI
 ```
 
 ## Structure
 
 The prompt is intentionally compact and uses fixed sections:
 
+- **Model Guidance** (when a plugin provides it): per-model directives for the resolved
+  provider/model, rendered directly after the identity line (the `modelAdapter` slot,
+  agent tier, above the cache boundary). Plugin-provided per model via
+  `api.registerModelGuidance` (ADR 2632 amendment) — the bundled Bifrost plugin ships the
+  GLM text; see [Bifrost](/next/admin/providers/bifrost). No section renders when no resolver matches.
 - **Tooling**: current tool list + short descriptions.
 - **Safety**: short guardrail reminder to avoid power-seeking behavior or bypassing oversight.
 - **Skills** (when available): tells the model how to load skill instructions on demand.
@@ -47,6 +52,8 @@ When `agents.defaults.systemPrompt.cache.boundary` is `auto` (default), the asse
 Constants are exported once from `src/agents/system-prompt.ts` and imported by the system-prompt report parser so assembler and parser cannot drift (ADR 0051). Set `cache.boundary: "off"` to render one continuous prompt with no cache-boundary marker. Changing marker text invalidates provider prompt-cache prefixes once at upgrade time — see [Prompt Caching](/next/developers/reference/prompt-caching).
 
 Which side of the boundary a section renders on is fixed by its slot. `src/agents/system-prompt-slots.ts` lists every slot with its tier: agent-tier slots render before the marker, session-tier slots after it. The file also lists the render order of the sections (ADR 2105).
+
+One agent-tier slot is plugin-provided per model: a plugin that registers `api.registerModelGuidance` (ADR 2632 amendment) supplies the `modelAdapter` slot's `## Model Guidance` section, rendered directly after the identity line and above the cache boundary. Core resolves the first non-empty block in registration order for the run's provider/model, trims its text, renders the heading itself (blocks carry no heading), and reports the block's `source` as the slot owner in the prompt report. It renders in `full` and `minimal` modes; `none` stays identity-only. Runs with plugin hooks disabled resolve no guidance. The bundled Bifrost plugin ships the GLM text — see [Bifrost](/next/admin/providers/bifrost).
 
 Two additive slots accept plugin content: `custom.agent` is the last agent-tier placement (above the cache boundary) and `custom.session` renders directly before `## Runtime`, so no plugin-provided section can follow the runtime section. Blocks come from `before_prompt_build` (`prependSystemContext`, `appendSystemContext`) and from the deprecated `context.collect` `prependSystemPrompt`/`appendSystemPrompt` aliases. Each non-empty block renders as `## Plugin context (source: plugin:<id>)` followed by the block text (internal blank lines preserved), in priority order (ties keep arrival order); blank blocks are skipped. A hook `systemPrompt` that does not contain the base prompt renders as one of these labeled blocks instead of replacing the prompt; a full replacement (equal to or extending the base) still replaces the prompt — the other plugins' blocks keep their placements before `## Runtime` and only the replacing plugin's own suffix is appended at the very end of the prompt — and when several handlers return replacements the highest-priority one wins with a warning naming the rest (ADR 2105).
 

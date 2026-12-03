@@ -2276,6 +2276,54 @@ Contract:
 - If a `message-render` or `compaction` context owner owns the session, advisors are not called.
   Core warns at registration when the two are combined, in either order.
 
+### Register model guidance
+
+`api.registerModelGuidance(resolver)` provides the `modelAdapter` system-prompt slot: a
+per-model guidance block rendered as `## Model Guidance` directly after the identity line,
+above the cache boundary (ADR 2632 amendment). Core calls the synchronous resolver once per
+system-prompt build — on the embedded runner, the CLI runner, the session prompt that
+compaction assembles, and the `/system-prompt` preview — with `{ provider?, modelId?, trigger?,
+runtimeIdentity? }`; the runtime identity carries the structural session kind (`subagent`,
+`heartbeat`, `cron`, …). The compaction summary request itself carries no guidance.
+Never derive the role from `sessionKey` text (ADR 0081).
+
+The default `claude-cli` backend sends the system prompt, guidance included, on every turn
+(`systemPromptWhen: "always"`), resumed turns too. Per the Claude Code system-prompt contract
+(`modifying-system-prompts.md`), a resumed session reuses the recorded system prompt until
+compaction, after which the re-sent `--append-system-prompt` takes effect; before compaction a
+resumed session keeps the first turn's role guidance, even if the trigger changes the role.
+Prompt caching of the re-sent prompt holds only with Claude CLI 2.1.268 or later, not in bare
+mode, and with `CLAUDE_CODE_SIMPLE` absent from the CLI's effective environment. Any custom
+CLI backend with `systemPromptWhen: "always"` and `resumeArgs` also re-sends its system prompt
+on resumed turns.
+
+```ts
+import type { OpenClawPluginApi } from "wednesdayai/plugin-sdk";
+
+export default function register(api: OpenClawPluginApi) {
+  api.registerModelGuidance((ctx) => {
+    if (ctx.provider !== "your-proxy" || ctx.modelId !== "alias") {
+      return undefined;
+    }
+    if (ctx.runtimeIdentity?.sessionKind === "subagent") {
+      return { source: "your-plugin:glm:subagent", text: "You have ONE assigned task..." };
+    }
+    return { source: "your-plugin:glm:primary", text: "..." };
+  });
+}
+```
+
+Contract:
+
+- Return `{ source, text }` or `undefined`. Core renders the first non-empty block in
+  registration order, trims the text, and renders the `## Model Guidance` heading itself —
+  the block text carries no heading.
+- The block's `source` is reported as the `modelAdapter` slot owner in the prompt report and
+  slot diagnostics; keep it stable per family/role.
+- A resolver that throws is skipped with one warning; a blank text contributes nothing.
+- `promptMode=none` renders no sections, and runs with plugin hooks disabled resolve no
+  guidance.
+
 ## Naming conventions
 
 - Gateway methods: `pluginId.action` (example: `voicecall.status`)

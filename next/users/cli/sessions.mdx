@@ -224,8 +224,10 @@ wednesdayai sessions summary-recover --dry-run --all-agents --json
 - `--dry-run` plans the rebuild per session, reports the source-integrity audit (raw
   `ctx_session_entries` rows present vs the affected leaves' seq ranges, plus the recorded batch
   fingerprints), and splits affected batches at the old-code cutoff as a cross-check — with no
-  writes and no model calls. Deleted or archived sessions (tombstone or `meta.__deleted`) are
-  reported in their own section and are never rebuilt.
+  writes and no model calls. A session with no affected suffix and no pending prior run is
+  reported as `skipped: "nothing to recover"` with no plan, exactly as `--apply` skips it, so
+  `plannedSpans` counts only the sessions `--apply` would rebuild. Deleted or archived sessions
+  (tombstone or `meta.__deleted`) are reported in their own section and are never rebuilt.
 - `--apply` refuses a session whose affected leaves cannot be rebuilt honestly (missing rows or
   rewritten sources), then supersedes the affected suffix in ONE transaction per session
   (coverage reverts to the last good leaf; superseded rows stay intact under a `recovery:<runId>`
@@ -233,6 +235,12 @@ wednesdayai sessions summary-recover --dry-run --all-agents --json
   resumes from its pending markers; a rerun after completion is a no-op.
 - The command routes through the running gateway (`sessions.maintenance.run`) when one is
   reachable, or takes session-storage ownership and runs in-process otherwise.
+- Both commands list each agent's sessions in one pass (on Postgres under a 60 s statement
+  timeout and a 5 s lock timeout) and log their progress under the
+  `commands/sessions-summary-recover` and `commands/sessions-maintenance` subsystems: one line
+  per listing with its count and time, a progress line every 1,000 sessions or 30 s, and a final
+  `summary-DAG recovery done: …` or `summary-DAG backfill done: …` line with the run's totals.
+  When the gateway RPC times out the run keeps going; follow it in the gateway log.
 
 ## Claims status
 
