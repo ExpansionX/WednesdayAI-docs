@@ -2019,6 +2019,36 @@ already holds 128 entries). Every successful `set` and removing `remove` broadca
 `pronunciation.changed` with `{person}` so a second signed-in surface can refetch; the word and
 spoken form are never logged.
 
+### `user.settings.get` / `user.settings.set`
+
+A person's own settings, stored once for them and shared by every device they own (#2793,
+ADR 2660). `operator.read` for `get` and `operator.write` for `set`; both are narrow-admitted
+(`operator.sessions.read` / `operator.sessions.write`), so the web client and the app's companion
+can call them. The person is resolved server-side from the connection, never from params. A
+connection with no person (an admin link, an unlinked device) is refused.
+
+- `user.settings.get` `{keys}` (1–20 unique keys) → `{entries: [{key, value, revision}]}`, one
+  entry per requested key in request order. A key the person has never written returns its
+  default with `revision: 0`.
+- `user.settings.set` `{key, value, expectedRevision}` → `{applied, value, revision}`. The write
+  applies only when the stored revision equals `expectedRevision` (0: no value stored yet), and
+  then stores `revision + 1`. Otherwise `applied` is `false` and `value`/`revision` are what is
+  stored now; re-read, re-apply the change and retry. A write never overwrites silently.
+- Keys are a closed list, each with its own value schema and default:
+
+  | Key                          | Value                             | Default     |
+  | ---------------------------- | --------------------------------- | ----------- |
+  | `alerts.question.lowUrgency` | `"passive"` or `"time-sensitive"` | `"passive"` |
+
+- An applied `set` sends `user.settings.changed` `{key, revision}` to that person's connections
+  only (never broadcast). Values are never logged. The event is a best-effort
+  invalidation: a slow connection may miss it, so a client re-reads with `user.settings.get` on
+  every connect or reconnect, and a stale `set` answer is always authoritative.
+
+Errors are `INVALID_REQUEST` with `error.details.reason`: `user_settings_person_required`,
+`user_settings_unknown_key`, `user_settings_invalid_value` and `user_settings_too_large` (the
+value's JSON is over 16 KiB).
+
 ## Exec approvals
 
 - When an exec request needs approval, the gateway broadcasts `exec.approval.requested`.
