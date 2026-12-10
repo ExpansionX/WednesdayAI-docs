@@ -7,6 +7,9 @@ audience: admin
 component: heartbeat
 sources:
   - src/infra/heartbeat-runner.ts
+  - src/cron/service/heartbeat-job.ts
+  - src/cron/service/heartbeat-migration.ts
+  - src/commands/doctor-heartbeat-jobs.ts
   - src/infra/nudge.ts
   - src/infra/system-events.ts
   - src/backbone/passes/heartbeat-tick.ts
@@ -28,12 +31,68 @@ the base session.
 
 Troubleshooting: [/automation/troubleshooting](/next/users/automation/troubleshooting)
 
-When the task pipeline is available, each heartbeat that actually runs is
-enqueued as a `heartbeat-tick` task pass. Skip reasons are unchanged
-(`requests-in-flight`, `quiet-hours`, `disabled`, and the rest). Inspect those
-runs with `wednesdayai task status --task heartbeat-tick`. If the task pipeline
-is disabled or otherwise unavailable, heartbeats keep using the previous
-interval `runOnce` path.
+When the task pipeline is available, each heartbeat slot is enqueued as a
+`heartbeat-tick` task pass that carries the job's settings, so any runner host
+can run it. Skip reasons are unchanged (`requests-in-flight`, `quiet-hours`,
+`disabled`, and the rest). Inspect those runs with
+`wednesdayai task status --task heartbeat-tick`. If the task pipeline is
+disabled or otherwise unavailable, the gateway runs the heartbeat itself.
+
+## Heartbeats are automation jobs
+
+Each heartbeat is an automation (cron) job. It shows in Automations and in
+`wednesdayai cron list` as "Heartbeat (`<agentId>`)". You can enable, disable,
+delete or run it like any other job.
+
+- **Schedule.** The job's `every` schedule is the heartbeat interval. The job
+  fires on a fixed slot within that interval, derived from the job id. A restart
+  lands it back on the same slots, and agents that share an interval are spread
+  across it. The first heartbeat after a deploy can take up to one interval. A
+  slot missed while the gateway was down is not replayed; the next slot fires.
+- **Shape.** The job is an `agentTurn` on the agent's main session. The payload
+  `message` is the heartbeat prompt, and `payload.heartbeat` holds every other
+  heartbeat setting (`target`, `activeHours`, `model`, `lightContext`,
+  `isolatedSession`, `skipWhenBusy`, `ackMaxChars`, and the rest). The heartbeat
+  contract (HEARTBEAT.md, `HEARTBEAT_OK`, quiet hours, wake gate, delivery) is
+  unchanged.
+- **Cron switch.** `cron.enabled: false` stops heartbeat jobs too. `wednesdayai doctor`
+  warns when cron is off while heartbeat jobs are enabled.
+
+### Migration from `agents.*.heartbeat`
+
+The first time the gateway starts with cron enabled, it migrates once:
+
+- Each heartbeat configured under `agents.defaults.heartbeat` and
+  `agents.list[].heartbeat` becomes one enabled job, with every setting copied
+  across. A heartbeat set to `every: "0m"` is not migrated.
+- With no heartbeat config, a host that already has sessions keeps its default
+  heartbeat: the default agent gets one enabled 30-minute job. A fresh install
+  (no heartbeat config and no sessions yet) gets that job **disabled**. Enable it
+  to start heartbeats.
+- A receipt (`heartbeat-migration.json` beside the cron store) records the
+  migration. Later starts and reloads never recreate a deleted job or overwrite
+  an edited one.
+
+After the migration the config keys are deprecated and ignored. The gateway
+logs a warning while they remain. `wednesdayai doctor` lists them, and
+`wednesdayai doctor --fix` removes them once every migrated job is in the job
+store. Until then, an older gateway binary still finds them, so a rollback keeps
+its heartbeats; an older binary does not run the new heartbeat jobs.
+
+In a multi-host deployment the receipt lives on the scheduler host. A scheduler
+host without the receipt adopts each agent's heartbeat job already in the
+shared job store and creates jobs only for configured agents that have none. A
+heartbeat job you deleted comes back on such a host while the old keys remain,
+so run `wednesdayai doctor --fix` after the first migration.
+
+If the migration cannot run (the job store cannot be saved, or the receipt is
+unreadable), the gateway logs it and keeps the other automations running;
+heartbeats do not run until it succeeds. With `cron.enabled: false` heartbeats do
+not run at all, and the gateway and `wednesdayai doctor` say so.
+
+The rest of this page shows the settings as config keys. They are the same
+fields you now edit on the job's `payload.heartbeat` (and `message` for
+`prompt`, the job schedule for `every`).
 
 ## Quick start (beginner)
 
