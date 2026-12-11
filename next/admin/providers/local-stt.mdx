@@ -1,0 +1,107 @@
+---
+title: "Local speech-to-text (Parakeet)"
+description: "Install local Parakeet transcription, connect buffered and streaming speech, and understand automatic transcript tidy-up."
+audience: "admin"
+---
+
+The `@wednesdayai/local-stt` plugin transcribes speech on your own hardware with NVIDIA Parakeet TDT v3. Its `wednesdayai-stt` service runs separately from the gateway as a systemd user unit on Linux or a launchd agent on macOS, and keeps running across gateway restarts.
+
+The engine is transcribe.cpp, using Metal on Apple silicon or Vulkan or CPU on Linux. The service can also run on another machine with a better GPU.
+
+## Install and check readiness
+
+<Steps>
+  <Step title="Install the plugin and service">
+    Run these commands on the machine that will host speech recognition:
+
+    ```bash
+    wednesdayai plugins install @wednesdayai/local-stt
+    wednesdayai gateway restart
+    wednesdayai stt install
+    wednesdayai gateway restart
+    ```
+
+    The installer creates a random bearer token at `~/.openclaw/stt/token` with mode `600`, starts the `wednesdayai-stt` OS service on `127.0.0.1:8178`, and mirrors the token into `WEDNESDAYAI_STT_TOKEN` in `~/.openclaw/.env` for the gateway.
+  </Step>
+  <Step title="Wait for the model to load">
+    ```bash
+    wednesdayai stt status
+    ```
+
+    On first start, the service downloads the Parakeet model (740 MB) and Silero VAD (1 MB) into `~/.openclaw/stt/models/`. Status reports `loading` until ready, then names the compute backend. Install `ffmpeg` on the service's `PATH` for formats other than WAV, such as Ogg, WebM, MP3 and M4A.
+  </Step>
+</Steps>
+
+## Buffered audio and streaming speech
+
+Once the token is set, the gateway selects `local-stt` ahead of cloud providers for buffered audio, including voice notes and batch dictation. To pin this choice, list the provider under `tools.media.audio.models`.
+
+For live Dictate and Voice mode, set `talk.conversation.sttProvider` to `"local-stt"` in the gateway configuration:
+
+```json
+{
+  "talk": {
+    "conversation": {
+      "enabled": true,
+      "sttProvider": "local-stt"
+    }
+  }
+}
+```
+
+Voice ends a turn after `talk.conversation.endOfTurnSilenceMs` of silence, detected by Silero VAD. Dictate displays text phrase by phrase and returns the whole take when you stop.
+
+| Setting | Use |
+| --- | --- |
+| `models.providers.local-stt.baseUrl` | Buffered STT OpenAI-compatible endpoint; default `http://127.0.0.1:8178/v1`. Change it for another port, an SSH tunnel or a TLS proxy. |
+| `models.providers.local-stt.apiKey` | Alternative bearer-token source; accepts a SecretRef. |
+| `talk.providers.local-stt` | Streaming provider settings, accepting the same `baseUrl` and `apiKey`. Set these when streaming uses a custom endpoint or token. |
+
+<Note>
+Keep the token private. Use the installer-managed environment variable or a SecretRef rather than pasting credentials into shared configuration.
+</Note>
+
+## Remote service access
+
+<Warning>
+The service uses plain HTTP and WebSocket. Keep it bound to loopback: exposing it on a LAN over plain HTTP exposes the bearer token, speech and transcripts to anyone on the network path. Use an SSH tunnel or a TLS reverse proxy for remote access.
+</Warning>
+
+For an SSH tunnel, run this on the gateway machine, replacing `speech-box` with the speech service host:
+
+```bash
+ssh -N -L 8178:127.0.0.1:8178 speech-box
+```
+
+The gateway can then use the default `http://127.0.0.1:8178/v1` endpoint. Ensure local port `8178` is available. Alternatively, put a TLS proxy in front of the service and set `baseUrl` to `https://<proxy-host>/v1`; realtime traffic then uses `wss://`. Configure the gateway's token source to match the remote service's token.
+
+## Automatic transcript tidy-up
+
+Core applies transcript tidy-up for **all STT providers**, including local Parakeet, in **voice and dictation**. No new config is required:
+
+- Filler words such as "um" and "uh" are removed.
+- The session owner's pronunciation dictionary terms are spelled using the **written word**, together with built-in defaults.
+- The **spoken respelling** is for speech synthesis only; it is never used as a heard-as alias. For example, a dictionary entry with written word `Vue` and spoken respelling `view` does not change an ordinary spoken "view" into `Vue`.
+- Providers that support it receive the written terms as a **vocabulary hint** to improve recognition. Core still applies tidy-up when the provider does not support hints.
+
+For example, with `PostgreSQL` and `Vue` in the dictionary, `Um, move it to postgres QL and vue` becomes `Move it to PostgreSQL and Vue`. Users maintain their existing pronunciation dictionary; administrators do not need to add a cleanup provider or enable a new setting.
+
+## Service checks and removal
+
+`GET /healthz` requires no token and reports `loading`, `ready` or `failed`, with the model and backend when available. For integrations, `POST /v1/audio/transcriptions` accepts an OpenAI-compatible multipart upload with bearer authentication; repeat a `vocabulary` field for each term to spell exactly.
+
+```bash
+wednesdayai stt uninstall
+```
+
+Uninstall stops and removes the OS service unit. The model and token remain on disk.
+
+## Related configuration
+
+- [Gateway configuration](/next/admin/gateway/configuration)
+- [Remote gateway access](/next/admin/gateway/remote-access)
+
+## Sources
+
+- [Local STT plugin README (main)](https://github.com/ExpansionX/WednesdayAI-plugins/blob/main/plugins/local-stt/README.md): installation, service, configuration and API.
+- [Core transcript tidy-up (PR #3067)](https://github.com/ExpansionX/WednesdayAI-core/pull/3067): provider-independent cleanup and dictionary vocabulary. This core change supersedes the plugin README's earlier note that tidy-up was still planned.
