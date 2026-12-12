@@ -104,10 +104,17 @@ Restart the gateway afterwards. Once enabled, the sign-in routes live under
   connect for an app device without a person (`app_sign_in_required`). Sign-in itself, other
   profiles (user-client, Even G2, Mentra) and gateways without this plugin are unchanged. See
   [Operator runbook](#operator-runbook).
-- `appSessionMaxAgeDays`: optional positive integer. When set, an app device paired more than
-  this many days ago is refused at connect with `app_sign_in_expired` until the app signs in
-  again. Unset (default) means no forced re-auth. The check runs only at gateway connect, so an
-  offline phone keeps working locally.
+- `sessionMaxAgeDays`: optional positive integer. When set, an app or web client session whose
+  last sign-in is more than this many days old is refused at connect with `app_sign_in_expired`,
+  and its open connections are closed within a minute. The web client then shows sign-in; the app
+  signs in again. Unset (default) means no forced re-auth. An offline phone keeps working locally
+  until it next reaches the gateway. Companions follow their app, and the Control UI is not
+  affected.
+- `sessionIdleDays`: optional positive integer. When set, an app or web client that has not
+  connected for this many days is refused at its next connect with `app_sign_in_expired`. Unset
+  (default) means no idle limit.
+- `appSessionMaxAgeDays`: deprecated alias of `sessionMaxAgeDays`. It used to cover only the app;
+  it now covers the web client too. `sessionMaxAgeDays` wins when both are set.
 - `providers` (at least one): see below. `id` is `[a-z0-9][a-z0-9-]{0,31}`; duplicate ids log an
   error and the later duplicates are skipped. `label` overrides the displayed name.
   `clientSecret` accepts `${ENV_VAR}` secret references. `type: "oidc"` requires an `issuer` and,
@@ -241,7 +248,8 @@ instead of the web client, and receives a setup code only it can redeem.
    [Gateway protocol](/next/admin/gateway/protocol#client-identity)).
 
 Before sign-in the app reads `GET /plugins/identity-oidc/providers`, which returns the provider
-list, the resolved `appSignIn` value and, when set, `appSessionMaxAgeDays` (in days). Without the
+list, the resolved `appSignIn` value and, when set, `appSessionMaxAgeDays` (in days; the value
+of `sessionMaxAgeDays`). Without the
 plugin, with no usable provider, or while the plugin is disabled the route is absent and the app
 falls back to the setup-code/QR path exactly as before.
 
@@ -312,17 +320,21 @@ wednesdayai config set plugins.entries.identity-oidc.config.appSignIn '"optional
 
 Set it back to `"required"` once the IdP answers again.
 
-### Force re-sign-in for app devices
+### Force re-sign-in for app and web sessions
 
 ```bash
-wednesdayai config set plugins.entries.identity-oidc.config.appSessionMaxAgeDays 30
+wednesdayai config set plugins.entries.identity-oidc.config.sessionMaxAgeDays 14
+wednesdayai config set plugins.entries.identity-oidc.config.sessionIdleDays 7
 # restart the gateway
 ```
 
-At connect, an app device paired more than 30 days ago is refused with `app_sign_in_expired` and
-the app shows sign-in again. Unset the key (or remove it) to stop forcing re-auth. The check runs
-only at gateway connect, so an offline phone keeps working locally until it next reaches the
-gateway.
+An app or web client that signed in more than 14 days ago, or has not connected for 7 days, is
+refused with `app_sign_in_expired` and shows sign-in again. Open connections past the 14 days are
+closed within a minute. Signing in again goes back through the identity provider, so a person
+whose account the provider has disabled or deleted cannot come back. To cut someone off at once,
+remove their devices (`wednesdayai devices remove <deviceId>`), which closes their connections
+immediately. Unset the keys to stop forcing re-auth. An offline phone keeps working locally until
+it next reaches the gateway.
 
 ### Remove owner-less QR-paired app devices
 
