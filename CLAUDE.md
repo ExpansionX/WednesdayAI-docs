@@ -10,13 +10,18 @@ Preview locally: `mintlify dev` (global CLI, no package.json).
 
 ## Content structure
 
-| Directory | Audience |
-|-----------|----------|
-| `admin/` | Administrators |
-| `users/` | End users |
-| `developers/` | Plugin/integration developers |
-| `reference/` | Config, CLI, hooks, API |
-| `assets/` | SVGs and brand images |
+Tabs and folders follow the site map `docs/site-map.json` in WednesdayAI-core (which core folder lands where, and each tab's default audience). `next/` uses it now; the root (latest release) moves to it at the first release after 2026-12-12, which also copies the `/next/...` redirects to the root.
+
+| Folder | Tab | Holds |
+|--------|-----|-------|
+| `get-started/` | Get started | What WednesdayAI is, install, onboarding, connecting a channel |
+| `use/` | Use | Chat, tools, voice and media, automation, apps, help |
+| `run/` | Run | Install targets, platforms, gateway, channels, providers, security, observability |
+| `build/` | Build | Plugins and SDK, extension points, architecture, contributing |
+| `reference/` | Reference | Release notes, CLI commands, config, API, hooks |
+| `assets/` | | SVGs and brand images |
+
+Until that release the root still uses `admin/`, `users/`, `developers/`.
 
 All content files are `.mdx`. Frontmatter fields in use: `title`, `description`, `audience`.
 
