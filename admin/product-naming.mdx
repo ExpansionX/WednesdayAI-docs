@@ -5,70 +5,70 @@ audience: admin
 doc-schema-version: 1
 ---
 
-
-# Product naming
-
-**WednesdayAI** is the product name. A large set of operator surfaces still use the **openclaw** identifier on purpose, so existing installs, scripts, and state directories keep working across upgrades. Both layers are correct — do not "fix" operator paths to WednesdayAI names unless a future migration explicitly says so.
+WednesdayAI is the **product name**. A large set of **operator surfaces still use the openclaw identifier** on purpose so existing installs, scripts, and state directories keep working.
 
 ## Two layers
 
-| Layer | Name | Examples |
-| ----- | ---- | -------- |
-| Model-visible / teaching | **WednesdayAI** / `wednesdayai` | System prompt identity, section headings, tool descriptions the model reads, skill prose, workspace templates, docs URL taught to the model (`docs.wednesdayai.dev`), primary CLI spelling in prompts |
-| Operator / on-disk / protocol | **openclaw** (unchanged) | `~/.openclaw/`, `openclaw.json`, `OPENCLAW_*` env vars, systemd/launchd unit names, `openclaw/plugin-sdk` import, `openclaw` bin alias, internal types, transcript sentinels, schema ids |
+| Layer                         | Name                            | Examples                                                                                                                                                                                                                               |
+| ----------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model-visible / teaching      | **WednesdayAI** / `wednesdayai` | System prompt identity, section headings, tool descriptions the model reads, skill prose, seeded workspace templates, docs URLs taught to the model (`docs.wednesdayai.dev`), primary CLI spelling taught in prompts (`wednesdayai …`) |
+| Operator / on-disk / protocol | **openclaw** (unchanged)        | `~/.openclaw/`, `openclaw.json`, `OPENCLAW_*` env vars, systemd/launchd unit names, legacy `openclaw/plugin-sdk` import alias, legacy `openclaw` bin alias, internal types, transcript sentinels, inbound-meta schema ids              |
+
+Both layers are correct. Do not “fix” operator paths to WednesdayAI names unless a future migration explicitly says so.
 
 ## CLI binaries
 
-- **Primary:** `wednesdayai`
-- **Permanent alias:** `openclaw` (same entrypoint, `openclaw.mjs`)
+- Primary: `wednesdayai`
+- Legacy alias: `openclaw` (same entrypoint). It keeps working; removal is staged under ADR 2057 and announced in advance.
 
-Prefer `wednesdayai` in new runbooks; existing scripts calling `openclaw` remain valid forever — the alias is a compatibility guarantee, not a deprecation.
+Prefer documenting `wednesdayai` for new runbooks. Existing scripts that call `openclaw` remain valid.
 
-```bash
-wednesdayai --version    # and equivalently
-openclaw --version
-```
+## Prompt structure markers
 
-## What stays openclaw (do not rename)
+Assembled system prompts embed HTML-comment markers (ADR 0051):
 
-Keep these as `openclaw` / `OPENCLAW` even when they appear near WednesdayAI-branded text:
+- `<!-- WEDNESDAYAI_CACHE_BOUNDARY -->` — splits the cache-stable prefix from the per-turn suffix when `agents.defaults.systemPrompt.cache.boundary` is `auto` (default).
+- `<!-- WEDNESDAYAI_PROJECT_CONTEXT_END -->` — ends the Project Context / workspace-file block.
 
-- All `OPENCLAW_*` environment variables
-- State dir `~/.openclaw/` and config file `openclaw.json`
-- Service and socket names (`openclaw-gateway.service`, etc.)
-- Plugin SDK import `openclaw/plugin-sdk`, manifest filename `openclaw.plugin.json` (legacy manifest key fallback included)
-- Transcript sentinel `__OPENCLAW_REDACTED__`, schema id `openclaw.inbound_meta.v1`, provenance `provider: "openclaw"`
-
-## System prompt markers
-
-Assembled prompts embed HTML-comment markers (ADR 0051):
-
-- `<!-- WEDNESDAYAI_CACHE_BOUNDARY -->` — splits the cache-stable prefix when `agents.defaults.systemPrompt.cache.boundary` is `"auto"` (default)
-- `<!-- WEDNESDAYAI_PROJECT_CONTEXT_END -->` — ends the project-context block
+Assembler and system-prompt report parser share the same exported constants (`SYSTEM_PROMPT_CACHE_BOUNDARY`, `SYSTEM_PROMPT_PROJECT_CONTEXT_END` in `src/agents/system-prompt.ts`). They ship in lockstep in one binary.
 
 ### Upgrade impact
 
-Changing the cache-boundary marker text invalidates provider prompt-cache prefixes. After upgrading across the rename:
+Changing the cache-boundary marker text invalidates provider prompt-cache prefixes. After upgrading across this rename:
 
 - Expect a **one-time cold cache** on the first turn of each session/model (higher latency and cache-write cost once).
 - No config change is required for markers.
-- Out-of-tree tooling that grepped old marker strings needs updating.
+- Out-of-tree tools that grepped the old `OPENCLAW_*` marker strings need updating.
+
+See [Prompt Caching](/reference/prompt-caching) and [System Prompt](/admin/gateway/system-prompt).
+
+## What stays byte-identical (do not rename)
+
+Keep these as `openclaw` / `OPENCLAW` even when they appear near model-visible text:
+
+- All `OPENCLAW_*` environment variables
+- State dir `~/.openclaw/` and config file `openclaw.json`
+- Service names, socket names, canvas route prefixes
+- Legacy plugin SDK alias `openclaw/plugin-sdk`, legacy package-pack manifest key `openclaw`, and legacy manifest filename `openclaw.plugin.json` (canonical `wednesdayai/plugin-sdk` specifier, `wednesdayai` key, and `wednesdayai.plugin.json` filename; legacy forms still load per ADR 2057)
+- Transcript sentinel `__OPENCLAW_REDACTED__`, schema id `openclaw.inbound_meta.v1`, provenance `provider: "openclaw"`
+- Browser profile name `profile="openclaw"` (prose around it may still say WednesdayAI)
 
 ## Workspace seed files
 
-New workspaces and bundled templates ship WednesdayAI prose. Existing workspaces are **not** rewritten on upgrade — edit `AGENTS.md` / `IDENTITY.md` yourself if older wording remains in operator-owned files.
+New workspaces and the bundled templates under `docs/reference/templates/` ship WednesdayAI prose. Existing workspaces are **not** rewritten on upgrade — edit `AGENTS.md` / `IDENTITY.md` (and friends) yourself if old OpenClaw wording remains in operator-owned files.
 
 ## Verify after upgrade
 
 ```bash
-wednesdayai --version
+wednesdayai --version   # or openclaw --version
 wednesdayai gateway status --deep
 ```
 
-Then in a fresh chat session, confirm the model-visible identity line says WednesdayAI, and `/context list` reports the cache boundary and project-context sizes cleanly.
+In a fresh chat session, confirm the model-visible identity line is WednesdayAI (session transcript under `~/.openclaw/agents/<id>/sessions/`). Use `/context list` to confirm cache boundary / Project Context sizing still report cleanly.
 
 ## Related
 
-- [Product naming (developer)](/developers/product-naming) — the contributor case map and guard tests
-- [What is WednesdayAI?](/users/what-is-wednesdayai) — user-facing summary
-- [System prompt](/admin/gateway/system-prompt) — where the identity line lives
+- User-facing summary: [What is WednesdayAI?](/users/what-is-wednesdayai)
+- Developer contract: [Product naming for contributors](/developers/product-naming)
+- Brand voice (marketing): [Brand Guidelines](https://github.com/ExpansionX/WednesdayAI-core/blob/main/docs/brand/BRAND-GUIDELINES.md)
+- ADR: `dev-docs/adr/0051-system-prompt-markers-wednesdayai.md`
