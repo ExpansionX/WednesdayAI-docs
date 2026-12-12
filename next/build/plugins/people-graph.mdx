@@ -74,13 +74,19 @@ phone owner. Group chats are never contact points.
 
 ## What gets recorded
 
-- **People** with a display name, structured given and family name, optional notes, and a
-  status (`active`, `merged`, or `deleted`).
+- **Entries** with a display name, structured given and family name, optional notes, and a
+  status (`active`, `merged`, or `deleted`). Each entry has a kind: `person`,
+  `organisation` or `group` (a family, a club, a shared calendar). An entry can carry a tie
+  to you (`family`, `friend`, `work`, `client`, `supplier`, `professional`, `community` or
+  `service`); an entry without one is unsorted. One entry per owner is marked as the owner's
+  own card.
 - **Names**: primary, alias, nickname and former names, each with its source and confidence,
   normalised for matching.
 - **Contact points**: emails, phones and channel handles, linked to a person or observed but
   not yet resolved. Every contact point records the channel it came from.
-- **Companies** with an optional domain.
+- **Organisations** are entries of kind `organisation`, with an optional domain that is
+  unique per owner. Companies recorded by earlier versions move into entries on start-up,
+  keeping their ids.
 - **Relationships**: typed (`colleague`, `manager`, `report`, `family`, `partner`, `parent`,
   `child`, `sibling`, `friend`, `client`, `vendor`, `works_at`, `member_of`, `other`),
   optionally time-bounded, each with source and confidence. A relationship from the owner
@@ -138,7 +144,9 @@ Tools without an owner identity fail closed; the owner is never derived from ses
 When People Graph is enabled alongside the inbox plugin, the inbox shows **display names for
 known senders** in list and thread views instead of raw phone numbers and addresses, the
 classifier prompt gains sender context, calendar attendees resolve to people, and new items
-record touch points for their senders. This enrichment is optional and best effort: without
+record touch points for their senders. Automated senders (addresses such as `noreply@`,
+`billing@` or `alerts@`) never become people: their touch points attach to the
+organisation of their domain, which is created if needed and tied as `service`. This enrichment is optional and best effort: without
 People Graph the inbox behaves exactly as before, and a slow lookup is cut off rather than
 stalling a request.
 
@@ -174,9 +182,23 @@ In the web client, the **Relationships** panel shows the signed-in person's own 
 
 The same surface exists as gateway methods for integrations: `people-graph.v1.*` on the
 operator scope (each call carries an explicit `ownerKey`) and `people-graph.chat.*` scoped to
-the signed-in chat user. The chat methods include `people-graph.chat.list` (`limit` 1–200,
-default 50; `{ rows: [{ personId, displayName, lastTouchAt? }] }`, latest touch first) and
-`people-graph.chat.create` (`displayName`, trimmed, at most 200 characters; `{ personId, eventId }`).
+the signed-in chat user. The chat methods include:
+
+- `people-graph.chat.list`: optional `kind` (`person`, `organisation`, `group`), `tie` (a tie,
+  or `null` for unsorted), `includeService` (default `false`: service entries stay hidden
+  unless asked for or filtered by `tie: "service"`) and `limit` (1–200, default 50). Answers
+  `{ self, rows }`, latest touch first. Each row is
+  `{ personId, displayName, kind, tie, meta?, lastTouchAt? }`, where `meta` is
+  `{ organisation: { id, name } }` for a person who works at or belongs to one, or
+  `{ members }` for an organisation or group. `self` is your own card, kept out of `rows`.
+- `people-graph.chat.create`: `displayName` (trimmed, at most 200 characters), optional
+  `kind` and `tie`; answers `{ personId, eventId }`.
+- `people-graph.chat.get`: the full view, with `kind`, `tie`, `isOwner` and `domain` on the
+  entry and, for an organisation or group, its `members`.
+- `people-graph.chat.setTie`: `personId` and `tie` (`null` returns the entry to unsorted).
+- `people-graph.chat.setSelf`: marks a person as your own card; the previous card is cleared.
+- `people-graph.chat.sortQueue`: the "To sort" queue, `{ unsorted, questions }`: entries
+  without a tie and open questions.
 
 ## Imports and backfill
 
@@ -196,6 +218,21 @@ database read-only and never write back to it.
 `--owner` is an identity name validated against your identity links; the command tells you
 when the name is unknown and how to add it. After a backfill, ongoing ingest keeps touch
 points current on its own.
+
+## Cleaning up earlier imports
+
+`wednesdayai people cleanup --owner <person> --report <path>` checks what earlier imports got
+wrong and changes nothing. It prints counts only and writes a markdown report with names to
+the file `--report` names (readable by you alone). The report lists:
+
+- people that are organisations: only automated addresses, a name that looks like a domain,
+  or the same name as an organisation,
+- organisations named like a domain fragment with at most one member,
+- automated addresses on your own card, which belong to their organisation,
+- family links an earlier graph import saved the wrong way round ("child" that means
+  "parent"),
+- notes saved as the text "null",
+- your own card: the one already set, or the person holding most of your linked accounts.
 
 ## Merging, splitting and undo
 
