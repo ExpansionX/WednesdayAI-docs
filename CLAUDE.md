@@ -10,13 +10,18 @@ Preview locally: `mintlify dev` (global CLI, no package.json).
 
 ## Content structure
 
-| Directory | Audience |
-|-----------|----------|
-| `admin/` | Administrators |
-| `users/` | End users |
-| `developers/` | Plugin/integration developers |
-| `reference/` | Config, CLI, hooks, API |
-| `assets/` | SVGs and brand images |
+Tabs and folders follow the site map `docs/site-map.json` in WednesdayAI-core (which core folder lands where, and each tab's default audience). `next/` uses it now; the root (latest release) moves to it at the first release after 2026-12-12, which also copies the `/next/...` redirects to the root.
+
+| Folder | Tab | Holds |
+|--------|-----|-------|
+| `get-started/` | Get started | What WednesdayAI is, install, onboarding, connecting a channel |
+| `use/` | Use | Chat, tools, voice and media, automation, apps, help |
+| `run/` | Run | Install targets, platforms, gateway, channels, providers, security, observability |
+| `build/` | Build | Plugins and SDK, extension points, architecture, contributing |
+| `reference/` | Reference | Release notes, CLI commands, config, API, hooks |
+| `assets/` | | SVGs and brand images |
+
+Until that release the root still uses `admin/`, `users/`, `developers/`.
 
 All content files are `.mdx`. Frontmatter fields in use: `title`, `description`, `audience`.
 
@@ -36,10 +41,6 @@ Use Mintlify MDX components for callouts and layout — not raw HTML. Common one
 
 The underlying product lives at `github.com/ExpansionX/WednesdayAI-core`. Docs must stay accurate with that codebase — config keys, CLI flags, hook signatures, SDK exports. Use the `/sync-check` skill to surface stale or missing coverage after core changes.
 
-When shipping a docs sync for a core release (commit subject `docs: sync for vX.Y.Z`), regenerate the per-release docs changelog as part of the same PR:
+Release notes: `reference/release-notes.mdx` (and `next/reference/release-notes.mdx`) are generated from core's `CHANGELOG.md` by `scripts/docs-release-notes.mjs` in WednesdayAI-core on every docs sync. Do not edit them here. The old docs-only `changelog.mdx` was retired (2026-12); `/changelog` redirects to the release notes.
 
-```bash
-bash scripts/generate-changelog.sh
-```
-
-This rewrites `changelog.mdx` from the sync-commit history (newest version first). Review and commit it with the sync.
+Contact: there is no Discord or public GitHub repo. Point readers to hello@expansionx.com.au for help and security@expansionx.com.au for vulnerabilities.
