@@ -1,0 +1,160 @@
+---
+summary: "Read-only calendar sync into the inbox: Google and Microsoft 365 accounts, freshness, owner scoping, the Calendar panel"
+read_when:
+  - You are enabling calendar sync for Google or Microsoft 365 accounts
+  - The web client Calendar app is missing from the Apps list or shows no events
+  - You are building a client against inbox.calendar.v1.*
+title: "Inbox calendar sync"
+audience: admin
+---
+
+# Inbox calendar sync
+
+The inbox plugin keeps a read-only replica of upcoming events from Google calendars, through
+the `gog` CLI, and from the Microsoft 365 calendar, through Microsoft Graph. Agents read it with
+the `inbox.calendar.list` / `inbox.calendar.read` tools. Each person sees their own events in
+the web client's **Calendar** panel.
+
+Nothing is written back to any calendar. Create, respond, and reschedule are not supported
+yet.
+
+## Enable it
+
+Calendar sync is off until the `inbox.calendar` block exists:
+
+```json5
+{
+  inbox: {
+    calendar: {
+      // Google: one entry per gog account. calendarId defaults to "primary".
+      google: { accounts: [{ account: "you@example.com" }] },
+      // Microsoft 365: reuses the inbox.ms365 sign-in. calendarId defaults to the default calendar.
+      ms365: { enabled: true },
+    },
+  },
+}
+```
+
+Restart the gateway for this to take effect. The first sync runs at gateway start.
+
+### Google prerequisites
+
+The gog account must have the calendar service authorized:
+
+```bash
+gog auth add you@example.com --services gmail,calendar
+gog calendar events primary --from 2026-11-14 --to 2026-11-15 --json --account you@example.com
+```
+
+### Microsoft 365 prerequisites
+
+`inbox.calendar.ms365.enabled` uses the same Entra app and token as the
+[Microsoft 365 inbox source](/next/build/reference/inbox-ms365). Follow these steps:
+
+1. Add the delegated Graph permission `Calendars.Read` to the app registration.
+2. Add `Calendars.Read` to `inbox.ms365.scopes`. The default scopes are mail-only:
+
+   ```json5
+   {
+     inbox: {
+       ms365: { scopes: ["Mail.ReadWrite", "Mail.Send", "Calendars.Read", "offline_access"] },
+     },
+   }
+   ```
+
+3. Sign in again with `wednesdayai inbox ms365 login`. The cached token does not carry the new
+   scope.
+
+Until the scope is granted, the Microsoft 365 account reports
+`lastError: "missing Calendars.Read scope"`, and the Google accounts keep syncing. The
+calendar sync never starts a sign-in on its own. A missing token is reported as
+`ms365 sign-in required`.
+
+## Who sees which events
+
+Calendar accounts are bound to people through the same `inbox.owners` map as mailboxes.
+Bind them with `wednesdayai inbox owners bind <person> google-calendar:<email> ms365-calendar:default`,
+or edit the config directly.
+Each entry has the form `"<source>:<accountId>"`:
+
+| Source            | accountId                                                                                |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| `google-calendar` | the gog account email                                                                    |
+| `ms365-calendar`  | `inbox.ms365.mailbox` when set, otherwise `default` (same id as the `ms365` mail source) |
+
+```json5
+{
+  inbox: {
+    owners: {
+      alice: ["gmail:you@example.com", "google-calendar:you@example.com", "ms365-calendar:default"],
+    },
+  },
+}
+```
+
+- Operator connections see every account.
+- A user-client device sees only the accounts bound to its linked person (`session.identityLinks`).
+  A device with no linked person sees no events.
+- The Calendar panel always uses the signed-in person's bindings, even on an operator device.
+- Agent tools see every account, the same as the other inbox tools.
+
+## Freshness
+
+Every account is polled every 15 minutes, plus once at gateway start. A change on the
+provider shows up within about 16 minutes at worst. There are no push notifications yet.
+Every list response carries `syncedAt`, the oldest successful sync time across the returned
+accounts. The panel shows it as "Updated N min ago".
+
+The replica covers yesterday through the next 60 days, and the window moves forward daily.
+
+## Cancelled and removed events
+
+Rows are never deleted:
+
+- An event the provider marks cancelled is stored with `cancelled: true` and
+  `cancelReason: "provider"`.
+- An event that disappears is stored with `cancelled: true` and `cancelReason: "removed"`.
+  For Google, that means the event is missing from a complete window read. For Microsoft 365,
+  it means a Graph delta `@removed` entry, or absence from a complete full re-read. A full
+  re-read happens on the first sync, at the daily window rebase, and after Graph expires the
+  delta token.
+- A failed sync never marks anything removed.
+- If the event comes back, it is un-cancelled.
+
+Lists hide cancelled events unless you pass `includeCancelled: true`.
+
+## Show the Calendar panel
+
+The web client loads the panel only for allowlisted plugins:
+
+```json5
+{ gateway: { webClient: { pluginUi: { allow: ["inbox"] } } } }
+```
+
+Reload the web client. **Calendar** appears in the sidebar's Apps list. It shows a strip of the
+next 14 days, with a dot on days that have events, and the selected day's events below. Each event
+is coloured by its account, with a legend under the list. An event without a title shows as
+**Busy**. Select an event to see when and where it is, the organizer, guests, your reply and its
+calendar, with **Open in Microsoft 365** or **Open in Google**. The panel is read-only:
+creating, editing and deleting events is planned (#2538).
+
+## Gateway API
+
+| Method                          | Params                                                                                                                                                           | Result                                                             |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `inbox.calendar.v1.events.list` | `from?` / `to?` (ISO, default now → +14 days, max +60 days), `includeCancelled?`, `limit?` (1–200, default 50), `cursor?`, `account?` (`"<source>:<accountId>"`) | `{ events, nextCursor?, syncedAt, accounts }`                      |
+| `inbox.calendar.v1.events.get`  | `id`                                                                                                                                                             | `{ event }`; an id outside your accounts answers not-found         |
+| `inbox.calendar.chat.upcoming`  | `days?` (1–60, default 14), `limit?` (1–100, default 50), `today?` (viewer's local `YYYY-MM-DD`; keeps all-day events of that date), `cursor?`                   | same shape as `events.list`; only through `plugins.chatUi.request` |
+
+`accounts[]` reports each account in scope with `lastSuccessAt` and `lastError`. Check this
+first when events look stale.
+
+## Troubleshooting
+
+| Symptom                                         | Check                                                                                     |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Calendar missing from sidebar's Apps list       | `gateway.webClient.pluginUi.allow` includes `inbox`; reload the web client                |
+| Panel says "No calendar accounts linked to you" | The device's person has no `google-calendar:` / `ms365-calendar:` entry in `inbox.owners` |
+| `syncedAt` is null                              | An account in scope has never synced; read `accounts[].lastError`                         |
+| `lastError` mentions gog                        | Run the `gog calendar events` command above as the gateway user                           |
+| `missing Calendars.Read scope`                  | Complete the [Microsoft 365 prerequisites](#microsoft-365-prerequisites)                  |
