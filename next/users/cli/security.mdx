@@ -41,6 +41,28 @@ It warns when `gateway.auth.mode="none"` leaves Gateway HTTP APIs reachable with
 Settings prefixed with `dangerous`/`dangerously` are explicit break-glass operator overrides; enabling one is not, by itself, a security vulnerability report.
 For the complete dangerous-parameter inventory, see the "Insecure or dangerous flags summary" section in [Security](/next/admin/gateway/security).
 
+## Public edge checks
+
+For an install reachable from the internet through a load balancer, add `--public-edge`:
+
+```bash
+wednesdayai security audit --public-edge
+wednesdayai security audit --public-edge --json | jq '.publicEdge.allowedPaths'
+```
+
+The flag adds `public_edge.*` checks and exits with status 1 when any finding is critical. Critical:
+
+- `gateway.trustedProxies` is empty (per-IP rate limits would see the load balancer as one client).
+- `gateway.auth.mode` is `none` or `trusted-proxy` (anyone past the load balancer is an operator).
+- `gateway.webClient.allowedOrigins` holds a wildcard or a non-https origin.
+- `gateway.controlUi.allowedOrigins` holds `*`.
+- The web client is mounted at the gateway root (`gateway.webClient.basePath` `/`): no load balancer path rule can forward it without forwarding every operator route. Mount it at a sub-path such as `/app`.
+- Any agent can run shell commands (`tools.exec.security` is not `deny`, globally, per agent, or through a preset). An unset `security` counts as `deny` only on the `sandbox` exec host; on `gateway` or `node` it defaults to `allowlist`, which fails.
+
+Warnings: the Control UI or canvas host is served (the gateway cannot see the load balancer, so it cannot prove they are unreachable), no web-client origin is allowed, or `identity-oidc` sign-in is not enabled.
+
+The report also lists `publicEdge.allowedPaths`: the only paths the load balancer should forward. They are the client WebSocket at `/`, `/v2/uploads`, the web client mount when this gateway serves it, and the `identity-oidc` sign-in routes when that plugin is enabled. Forward nothing else: the Control UI, canvas, `/tools/invoke`, hooks and plugin webhooks stay off the public edge. Reach the Control UI through an SSH or IAP tunnel.
+
 ## JSON output
 
 Use `--json` for CI/policy checks:

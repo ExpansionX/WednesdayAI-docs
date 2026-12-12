@@ -1,0 +1,275 @@
+---
+summary: "Todos client API: the operator todos.v1.* gateway methods, the todos.chat.* panel methods, the agent todos tool, params and results, and error reasons"
+read_when:
+  - Building a client that lists or mutates tasks over the gateway
+  - Changing the todos.v1.* wire contract
+  - Driving the agent todos tool
+title: "Todos API"
+audience: developer
+---
+
+# Todos API
+
+The Tasks system exposes a versioned, consumer-grade API over the gateway WebSocket in two
+groups, registered by the `todos` plugin via `api.registerGatewayMethod`:
+
+- `todos.v1.*` — the operator surface. Nine methods with published schemas
+  (`TodosV1*Params` / `TodosV1*Result` in the `ProtocolSchemas` registry). The internal
+  name is `todos`; the product is Tasks. The backbone `tasks.*` pipeline is unrelated.
+- `todos.chat.*` — the panel surface, dispatched only through
+  `plugins.chatUi.request` with `pluginId: "todos"`, like `inbox.calendar.chat.upcoming`.
+  These methods have no `ProtocolSchemas` entries and are never called directly with an
+  operator scope; the person is resolved from the signed-in device.
+
+Wire payloads are camelCase. The backing service validates identity, ownership and input
+limits on every call; handlers only parse params. Nothing is ever deleted.
+
+## Scopes
+
+- Reads `todos.v1.status`, `todos.v1.list`, `todos.v1.get`, `todos.v1.projects.list` and
+  `todos.v1.needsYou` require `operator.read`. Writes `todos.v1.create`, `todos.v1.update`,
+  `todos.v1.note` and `todos.v1.projects.create` require `operator.write`.
+- Narrow-session callers are denied all nine `todos.v1.*` methods; the names never appear
+  in the narrow-session read or write lists. Unclassified methods fail closed to
+  `operator.admin`.
+- Visibility follows the caller: an operator sees everything, a person only their owned or
+  assigned tasks, an agent without a person only the unowned tasks assigned to it. A todo
+  outside the visible set answers `not-found`, identical to a missing id.
+- `todos.chat.*` methods require a linked identity on the device. Without one they fail
+  closed with `INVALID_REQUEST` (`"<method> requires a linked identity"`) before any
+  provider call.
+
+## The Todo object
+
+Every todo-returning method serialises the same object:
+
+| Field            | Type             | Notes                                                                                                       |
+| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| `id`             | string           | provider-minted id                                                                                          |
+| `title`          | string           | 1-500 characters                                                                                            |
+| `description`    | string, optional | up to 20,000 characters                                                                                     |
+| `status`         | string enum      | `backlog`, `todo`, `in_progress`, `in_review`, `blocked`, `done`, `cancelled`, as supported by the provider |
+| `priority`       | string enum      | `low`, `medium`, `high`, `urgent` (default `medium`)                                                        |
+| `ownerPerson`    | string \| null   | identity-link person key, or `null` for an unowned (agent-only) task                                        |
+| `assigneePerson` | string, optional | person assignee; mutually exclusive with `assigneeAgent`                                                    |
+| `assigneeAgent`  | string, optional | agent assignee; mutually exclusive with `assigneePerson`                                                    |
+| `projectId`      | string, optional | project the task belongs to                                                                                 |
+| `tags`           | string[]         | 0-20 tags, each `^[a-z0-9][a-z0-9:_-]{0,47}$`                                                               |
+| `dueAt`          | string, optional | `YYYY-MM-DD` (all-day, kept verbatim) or an ISO-8601 datetime with explicit offset (stored as UTC)          |
+| `links`          | array            | 0-20 `{kind, ref, label?, url?}` records; see [link kinds](/next/developers/plugins/todos#link-kinds)                       |
+| `createdBy`      | object           | `{kind: "person" \| "agent" \| "operator" \| "system", id?}`, derived from the caller                       |
+| `createdAt`      | string           | ISO timestamp                                                                                               |
+| `updatedAt`      | string           | ISO timestamp                                                                                               |
+| `completedAt`    | string, optional | set on entering `done` or `cancelled`, cleared on leaving a terminal status                                 |
+| `providerUrl`    | string, optional | provider-specific deep link                                                                                 |
+
+Entering a terminal status (`done`, `cancelled`) stamps `completedAt`; leaving it clears
+the value. `dueAt` triggers nothing; see the boundaries in [Tasks](/next/developers/plugins/todos).
+
+## Operator methods
+
+### `todos.v1.status`
+
+Params: `{}`.
+
+Result: `{ enabled, providerPluginId?, capabilities? }` — `enabled: false` (no provider
+fields) when the todos slot is unset or `"none"`, instead of an error. `capabilities` is
+`{ statuses, notes, tags, projects }` from the registered provider.
+
+### `todos.v1.list`
+
+Lists todos for the whole installation, filtered and paginated. Default sort is
+`updatedAt` descending; `sort: "due"` orders by due instant ascending with nulls last.
+
+Params:
+
+| Param            | Type               | Notes                                                            |
+| ---------------- | ------------------ | ---------------------------------------------------------------- |
+| `statuses`       | string[], optional | filter to these statuses                                         |
+| `projectId`      | string, optional   | scope to one project                                             |
+| `tag`            | string, optional   | exact tag match                                                  |
+| `assigneePerson` | string, optional   | person assignee filter                                           |
+| `assigneeAgent`  | string, optional   | agent assignee filter                                            |
+| `dueBefore`      | string, optional   | due instant strictly before this instant                         |
+| `text`           | string, optional   | substring match on title and description                         |
+| `sort`           | string, optional   | `updated` (default) or `due`                                     |
+| `limit`          | number, optional   | 1-200, default 50                                                |
+| `cursor`         | string, optional   | opaque cursor from a previous page; never constructed by clients |
+| `ownerPerson`    | string, optional   | operator-only filter on the owning person                        |
+
+Result: `{ items, nextCursor? }` — `nextCursor` is present only when the page truncated;
+pass it back as `cursor`.
+
+### `todos.v1.get`
+
+Params: `id` (required), `notes` (optional boolean).
+
+Result: `{ todo, notes? }` — `notes` is present only when `notes: true` was sent and the
+provider supports notes, ordered oldest first.
+
+### `todos.v1.projects.list`
+
+Params: `{}`. Result: `{ projects }` — every project, each `{ id, name, ownerPerson (string | null), archived }`.
+
+### `todos.v1.needsYou`
+
+The due-today-and-handed-back view for one person. Params:
+
+| Param    | Type             | Notes                                                                         |
+| -------- | ---------------- | ----------------------------------------------------------------------------- |
+| `person` | string, required | identity-link person key; resolved before the call, unknown → `invalid-input` |
+| `limit`  | number, optional | 1-200 (default 20)                                                            |
+
+Result: `{ items }` — non-terminal todos where the person is assigned and the task is due
+within 24 hours or `in_review`, or the person owns it, an agent is assigned and the status
+is `in_review` or `blocked`. Ordered overdue first, then by due instant, then most recently
+updated.
+
+### `todos.v1.create`
+
+Params:
+
+| Param            | Type                     | Notes                                                                          |
+| ---------------- | ------------------------ | ------------------------------------------------------------------------------ |
+| `title`          | string, required         | 1-500 characters                                                               |
+| `ownerPerson`    | string \| null, required | identity-link key of the owning person, or explicit `null` for an unowned task |
+| `description`    | string, optional         | up to 20,000 characters                                                        |
+| `status`         | string, optional         | default `todo`                                                                 |
+| `priority`       | string, optional         | default `medium`                                                               |
+| `assigneePerson` | string, optional         | resolved identity-link key; unknown → `unknown-assignee`                       |
+| `assigneeAgent`  | string, optional         | known agent id; unknown → `unknown-assignee`                                   |
+| `projectId`      | string, optional         | must exist and be accessible to the owner, else `not-found`                    |
+| `tags`           | string[], optional       | 0-20 normalised tags                                                           |
+| `dueAt`          | string, optional         | date-only or offset datetime (see the Todo object)                             |
+| `links`          | array, optional          | 0-20 links; `url` must be http(s)                                              |
+| `idempotencyKey` | string, optional         | up to 200 characters; namespaced per owner before reaching the provider        |
+
+Result: `{ todo, created }` — `created: false` means an existing task was returned for a
+repeated `idempotencyKey`.
+
+### `todos.v1.update`
+
+Params: `id` (required), then any patch fields: `title`, `description`, `status`,
+`priority`, `projectId`, `tags`, `links`, `dueAt`, `assigneePerson`, `assigneeAgent`.
+Clears ride as booleans: `unassign` clears both assignees and `clearDueAt` clears the due
+date. Sending a value and its clear flag together (`dueAt` + `clearDueAt`, an assignee +
+`unassign`) fails with `invalid-input`.
+
+Result: `{ todo }`.
+
+Setting `assigneePerson` clears `assigneeAgent` and vice versa. Changing `projectId` to a
+missing or inaccessible project fails with `not-found`; updates that do not touch
+`projectId` never re-check it.
+
+### `todos.v1.note`
+
+Params: `id` (required), `text` (required, 1-10,000 characters). Notes are append-only.
+
+Result: `{ note }` — `{ id, todoId, author, text, createdAt }`.
+
+### `todos.v1.projects.create`
+
+Params: `name` (required, 1-500 characters), `ownerPerson` (required on the wire as a
+string or explicit `null`: an operator create must say who owns the project, or that nobody
+does). Result: `{ project }`.
+
+## Chat methods
+
+Called through `plugins.chatUi.request` with `pluginId: "todos"`, `method:
+"todos.chat.<op>"`. The actor is the signed-in device's person; no `ownerPerson` filter
+exists and create always records that person as owner.
+
+| Method                | Params                                              | Result                                          |
+| --------------------- | --------------------------------------------------- | ----------------------------------------------- |
+| `todos.chat.status`   | `{}`                                                | `{ enabled, providerPluginId?, capabilities? }` |
+| `todos.chat.list`     | same filters as `todos.v1.list` minus `ownerPerson` | `{ items, nextCursor? }`                        |
+| `todos.chat.needsYou` | `limit?`                                            | `{ items }`                                     |
+| `todos.chat.get`      | `id`, `notes?`                                      | `{ todo, notes? }`                              |
+| `todos.chat.create`   | `todos.v1.create` fields minus `ownerPerson`        | `{ todo, created }`                             |
+| `todos.chat.update`   | `todos.v1.update` fields plus `assignToSelf`        | `{ todo }`                                      |
+| `todos.chat.note`     | `id`, `text`                                        | `{ note }`                                      |
+| `todos.chat.projects` | `{}` — projects owned by the caller                 | `{ projects }`                                  |
+
+`assignToSelf: true` assigns the task to the caller without the panel ever sending a
+person id. It cannot be combined with `assigneePerson`, `assigneeAgent` or
+`unassign: true`. There is no chat `projects.create`; an agent without a person cannot
+create projects either.
+
+## Agent tool: `todos`
+
+The agent tool wraps the same service with the agent's actor (agent id, plus the helping
+person when the session has one). Params are flat; results are `{ ok: true, ... }` or
+`{ ok: false, reason: <error reason> }`.
+
+| Param            | Type             | Applies to               | Notes                                                                          |
+| ---------------- | ---------------- | ------------------------ | ------------------------------------------------------------------------------ |
+| `action`         | string, required | all                      | `list`, `get`, `create`, `update`, `complete`, `note`                          |
+| `id`             | string           | get/update/complete/note | todo id                                                                        |
+| `title`          | string           | create                   | 1-500 characters                                                               |
+| `description`    | string           | create, update           | free text                                                                      |
+| `status`         | string enum      | create, update           | one of the seven statuses                                                      |
+| `statuses`       | string[]         | list                     | status filter                                                                  |
+| `priority`       | string enum      | create, update           | `low` … `urgent`                                                               |
+| `dueAt`          | string           | create, update           | date-only or offset datetime                                                   |
+| `clearDueAt`     | boolean          | update                   | clears the due date; cannot be combined with `dueAt`                           |
+| `assigneePerson` | string           | create, update           | person assignee key                                                            |
+| `assigneeAgent`  | string           | create, update           | agent assignee id                                                              |
+| `unassign`       | boolean          | update                   | clears both assignees; cannot be combined with an assignee                     |
+| `projectId`      | string           | create, update           | project id                                                                     |
+| `tags`           | string[]         | create, update           | up to 20 lowercase tags                                                        |
+| `links`          | array            | create, update           | `{kind, ref, label?, url?}`; the `kind` description lists the well-known kinds |
+| `text`           | string           | list, note               | free-text list filter, or the note body                                        |
+| `view`           | string enum      | list                     | `all` (default), `needs-you`, `assigned-to-me`                                 |
+| `limit`          | number           | list                     | default 50, provider-capped                                                    |
+
+Action semantics:
+
+- `create` records the helping person as owner; an agent with no person creates unowned
+  tasks assigned to itself. Defaults: status `todo`, priority `medium`, empty tags and
+  links.
+- `complete` is `update {status: "done"}`.
+- `view: "needs-you"` requires a person on the session; without one the tool returns
+  `{ok: false, reason: "invalid-input"}` without a provider call.
+- `view: "assigned-to-me"` filters to tasks assigned to the calling agent.
+
+Results per action: `list` → `{ok, items, nextCursor?}`; `get` → `{ok, todo}`;
+`create` → `{ok, todo, created}`; `update` and `complete` → `{ok, todo}`; `note` →
+`{ok, note}`.
+
+## Errors
+
+`todos.v1.*` and `todos.chat.*` failures carry the gateway error shape with the reason in
+`error.details.reason`:
+
+| Reason             | Wire code         | Cause                                                                                                                        |
+| ------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `todos-disabled`   | `UNAVAILABLE`     | no provider is registered for the todos slot                                                                                 |
+| `not-found`        | `INVALID_REQUEST` | the id does not exist, or exists outside the caller's visible set                                                            |
+| `invalid-input`    | `INVALID_REQUEST` | missing or malformed params, a value plus its clear flag, an unknown person in `todos.v1.needsYou`, or an unresolvable owner |
+| `unknown-assignee` | `INVALID_REQUEST` | assignee person does not resolve, or assignee agent id is unknown                                                            |
+| `unsupported`      | `INVALID_REQUEST` | the status is not in the provider capabilities                                                                               |
+
+`todos.v1.status` is the only method that reports a disabled provider instead of failing.
+Chat methods without a linked identity fail with plain `INVALID_REQUEST` (no
+`details.reason`) before any provider call.
+
+## Inbox convert-to-task
+
+`inbox.v1.action` with `action: "convert-to-task"` converts one inbox item (see
+[Tasks](/next/developers/plugins/todos)). The action result extends the standard `{ok, reason?}` with:
+
+| Field     | Type              | Notes                                                    |
+| --------- | ----------------- | -------------------------------------------------------- |
+| `todoId`  | string, optional  | id of the created (or replayed) todo, present on success |
+| `created` | boolean, optional | `false` on an idempotent replay of the same item         |
+
+Failure reasons: `todos-disabled`, `owner-unbound` (operator convert on an account with no
+bound owner), `not-found` (a foreign item id; existing and absent ids look identical), and
+`identity-required` (the tool path without a person on the session).
+
+## Related
+
+- [Tasks](/next/developers/plugins/todos)
+- [Inbox API](/next/developers/reference/inbox-api)
+- [RPC](/next/developers/reference/rpc)
+- [Agent tools](/next/developers/plugins/agent-tools)
