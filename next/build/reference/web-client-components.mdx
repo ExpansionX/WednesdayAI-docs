@@ -32,7 +32,6 @@ sources:
   - apps/web/src/providers/image-resize.ts
   - apps/web/src/providers/auto-read-preference.ts
   - apps/web/src/providers/auto-send-delay-preference.ts
-  - apps/web/src/ui/AutoSendDelayMenu.tsx
   - apps/web/src/providers/read-aloud-stream.ts
   - apps/web/src/app/auto-read-driver.ts
   - apps/web/src/app/use-screen-wake-lock.ts
@@ -348,6 +347,14 @@ useEffect(() => {
 - `Thread` does not scroll itself. The scrolling element is the `.cl-scroll` wrapper `AppShell`
   places around it, so scroll code must drive that element. Auto-follow applies only while the
   reader is within 80px of the bottom.
+- The floating **Scroll to bottom** / **Previous message** buttons (`data-testid="thread-nav"`,
+  `thread-nav-bottom`, `thread-nav-previous`) are a zero-height sticky row at the end of
+  `Thread`. Scroll to bottom shows more than 160px from the bottom and re-engages follow;
+  Previous message shows while a user turn (`data-role="user-turn"`) starts above the viewport
+  and scrolls to it, detaching follow like a scroll-up key. Both re-measure at most once a frame
+  from scroll, resize and message changes. `ThreadProps.scrollButtons` (from
+  `TranscriptDisplayPreferences.scrollButtons`, default on) turns them off; the classic Display
+  menu and the v2 chat ⋯ menu toggle it.
 
 ## Reconnect and send integrity
 
@@ -464,9 +471,9 @@ provider module per concern, each testable without a gateway connection.
 | Voice mode                       | `ui/Composer.tsx` (`composer-voice`), `ui/VoiceCaptions.tsx`, `app/use-voice.ts`                                                                                         | `talk.catalog`, `talk.session.*` mode `stt-tts` or `realtime`                                              |
 | Read aloud                       | `ui/AssistantMessage.tsx`, `app/use-read-aloud.ts`, `providers/read-aloud-player.ts`                                                                                     | `tts.readAloud.status`, `tts.speak`                                                                        |
 | Read selection                   | `ui/AssistantMessage.tsx`, `app/use-read-aloud.ts`                                                                                                                       | `tts.speak` (selected text only)                                                                           |
-| Voice & audio settings           | `ui/VoiceAudioSettings.tsx`, `ui/PlaybackMenu.tsx`, `ui/AccountMenu.tsx`, `providers/voice-audio-preference.ts`                                                          | `tts.speak {readMode, speed}`, `talk.session.create {readMode, speed}`                                     |
+| Voice & audio settings           | `ui/VoiceAudioSettings.tsx`, `chat-v2/ChatHeader.tsx`, `shell-v2/YouScreen.tsx`, `ui/AccountMenu.tsx`, `providers/voice-audio-preference.ts`                             | `tts.speak {readMode, speed}`, `talk.session.create {readMode, speed}`                                     |
 | Auto-read (Read replies aloud)   | `ui/Composer.tsx` (`composer-auto-read`), `app/auto-read-driver.ts`, `providers/read-aloud-stream.ts`, `providers/auto-read-preference.ts`                               | `tts.readAloud.status`, `tts.speak`                                                                        |
-| Dictation auto-send pause        | `ui/AutoSendDelayMenu.tsx`, `providers/auto-send-delay-preference.ts`, `app/use-dictate.ts`                                                                              | none; browser-local preference                                                                             |
+| Dictation auto-send pause        | `ui/VoiceAudioSettings.tsx`, `providers/auto-send-delay-preference.ts`, `app/use-dictate.ts`                                                                             | none; browser-local preference                                                                             |
 | Screen wake lock                 | `app/use-screen-wake-lock.ts`                                                                                                                                            | none; browser Screen Wake Lock API                                                                         |
 | Share location                   | `providers/device-location.ts`, `app/use-device-location.ts`, `ui/Composer.tsx` (`composer-share-location`)                                                              | none; location rides `chat.send` / `sessions.steer`                                                        |
 | Paste, rich copy, image prep     | `ui/use-composer-paste.ts`, `ui/markdown/html-to-markdown.ts`, `ui/clipboard-html.ts`, `providers/image-resize.ts`                                                       | none (browser clipboard and canvas APIs)                                                                   |
@@ -839,13 +846,13 @@ While `autoSend` is true at take start:
   uses) is followed by the configured silence window. A burst shorter than the minimum never
   endpoints, and `reset()` re-arms for a fresh utterance. The endpointer is advisory capture-side
   timing only - the transcription stream and the gateway session are untouched.
-- The silence window is the composer's **auto-send pause** choice
-  (`ui/AutoSendDelayMenu.tsx`, chip `data-testid="composer-auto-send-delay"`, menu
-  `composer-auto-send-delay-menu`, options `composer-auto-send-delay-option-1500|2500|4000`),
-  rendered right after the **Read replies aloud** toggle and only while that toggle is on. The
-  choice is 1.5 s, 2.5 s (default) or 4 s, stored per gateway URL and client id under
-  `openclaw.web.auto-send-delay:<encodedGatewayUrl>:<clientId>`; anything else in storage loads
-  the default. It is browser-local only; there is no operator default.
+- The silence window is the **Silence delay** choice in `ui/VoiceAudioSettings.tsx` (radio group
+  "Silence delay", options `data-testid="voice-audio-silence-1500|2500|4000"`), shown on the v2
+  Settings Audio page, in the v2 chat's ⋯ menu and in the classic account menu; `useAppServices`
+  owns the state (`services.silenceDelay`) so every place stays in step. The composer has no
+  delay chip. The choice is 1.5 s, 2.5 s (default) or 4 s, stored per gateway URL and client id
+  under `openclaw.web.auto-send-delay:<encodedGatewayUrl>:<clientId>`; anything else in storage
+  loads the default. It is browser-local only; there is no operator default.
 - `ui/use-dictate-autosend.ts` submits the committed text exactly once per commit, and only when three
   things hold: the commit's text is non-empty and not whitespace (a denied mic or an empty take never
   sends, and never sends the user's pre-existing draft), the dictated text is observable in the draft
@@ -1109,7 +1116,8 @@ aloud` when idle, `Pause reading` while this message reads, and `Resume reading`
 
 ## Voice & audio settings
 
-The account menu's **Voice & audio** section and the composer's playback chip share one component
+Settings > Audio (`shell-v2/YouScreen.tsx`), the v2 chat's ⋯ menu (`chat-v2/ChatHeader.tsx`, a
+**Voice** section) and the classic account menu's **Voice & audio** section share one component
 and one preference store:
 
 - **Preference.** `providers/voice-audio-preference.ts` stores the settings per gateway URL and
@@ -1125,10 +1133,8 @@ and one preference store:
   is what the server default resolves to, and is never sent: only an explicitly chosen mode rides
   `tts.speak` / `talk.session.create` as `readMode`, otherwise the gateway's
   `messages.tts.naturalize` decides (see [Read modes](/next/use/tts#read-modes)). `showReadMode={false}`
-  (the playback chip) hides the read-mode group.
-- **Playback chip.** `ui/PlaybackMenu.tsx` is a composer chip beside the auto-send pause chip,
-  labelled with the current speed (`1×`) and opening a menu with volume and speed only; the
-  account menu's section (`ui/AccountMenu.tsx`) renders the full control set.
+  (the ⋯ menu) hides the read-mode group. A `silenceDelay` prop adds the dictation silence delay
+  radio group first (see one-tap dictation above); every owner passes it.
 - **Gain path.** `useAppServices` loads the preferences once per runtime and pushes every change to
   the read-aloud player (`player.setGain`) and the voice playback chain, which clamp and ramp the
   gain through a limiter chain (see [Read aloud](#read-aloud)), so a 300 percent boost stays
