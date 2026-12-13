@@ -2063,15 +2063,63 @@ Contract:
   `/^[a-z0-9][a-z0-9._-]{0,63}$/`; the widget is keyed `<pluginId>/<id>` in responses.
 - The `title` is required, 1-24 chars after trim.
 - `refreshMs`, if set, must be a finite number > 0; it is clamped to >= 30 s.
-- `render` receives an `AbortSignal` and resolves with `{ lines, updatedAtMs? }` or `null`.
-  Widgets render concurrently, each bounded by the 5 s timeout.
+- `render` receives `{ signal, person? }` and resolves with the content or `null`. Widgets
+  render concurrently, each bounded by the 5 s timeout.
 - A `null` result omits the widget until its next refresh.
 - Lines are normalized: trimmed, cut to 64 chars, empty lines dropped, at most 6 lines.
+  `lines` is a deprecated alias: a widget that sends rich content instead gets lines derived
+  from its headline and item titles.
 - A render that throws or times out reports `lines: []` with `error: "unavailable"` for 30 s.
-- `render` gets no caller context, and its cached result is returned to every `operator.read`
-  caller. Never return per-person or per-session data.
-- An invalid id, title or refreshMs, a missing `render`, or a duplicate registration is rejected
-  with a `PLUGIN_REGISTER_ERROR` diagnostic.
+- `person` is the person the caller's connection is bound to (an `identityLinks` key), set by
+  the gateway and never taken from the request. The result is cached per widget and person.
+  With no `person` (an operator or device connection without one), return only data that any
+  operator may see, or your plugin's own configured person.
+- An invalid id, title, refreshMs or actions list, a missing `render`, a `quick` action without
+  `onAction`, or a duplicate registration is rejected with a `PLUGIN_REGISTER_ERROR` diagnostic.
+
+#### Counts, items and actions
+
+A widget can return more than lines, so a watch can show a badge, a short list, and one-tap
+actions:
+
+```ts
+api.registerGlanceWidget({
+  id: "needs-you",
+  title: "Tasks",
+  actions: [
+    { id: "done", label: "Done", kind: "quick" },
+    { id: "open", label: "Open", kind: "open" },
+  ],
+  render: async ({ person }) => {
+    const tasks = person ? await loadTasks(person) : [];
+    return {
+      count: tasks.length,
+      icon: "tasks",
+      headline: `${tasks.length} need you`,
+      items: tasks.map((t) => ({ id: t.id, title: t.title, atMs: t.dueAt, actions: ["done"] })),
+    };
+  },
+  onAction: async ({ person, itemId, actionId }) => {
+    if (actionId === "done" && person) await completeTask(person, itemId);
+    return { ok: true, message: "Done" };
+  },
+});
+```
+
+- `count` is a whole number ≥ 0. `icon` is one of `tasks`, `mail`, `calendar`, `people`,
+  `bell`, `star`. `headline` is cut to 64 chars.
+- `items`: at most 10 are kept. Each needs a unique `id` (≤ 128 chars) and a `title` (cut to 64);
+  `subtitle` is cut to 96. An item's `actions` name ids from the widget's `actions`; unknown ids
+  are dropped, and at most 3 are kept. Clients receive each action with its label and kind.
+- `actions`: at most 3 per widget, ids match `/^[a-z0-9][a-z0-9._-]{0,31}$/`, labels 1-16 chars.
+  A `quick` action runs on the gateway through `onAction`; an `open` action only tells the client
+  to open the item.
+- Clients run a quick action with `glance.widgets.action { key, itemId, actionId }`
+  (`operator.write`). The gateway runs it only when `itemId` is in the caller's own latest render
+  with that action, passes the same `person` to `onAction` (5 s timeout), and drops that person's
+  cached render so the next list shows the change. A connection with no person may act only
+  with the admin scope. A refused call has `details.reason` `glance_action_unknown`,
+  `glance_item_stale` (list again) or `glance_person_required`.
 
 ### Register a context owner (message-render)
 
