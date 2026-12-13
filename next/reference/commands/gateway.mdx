@@ -37,7 +37,7 @@ Notes:
 
 - By default, the Gateway refuses to start unless `gateway.mode=local` is set in `~/.openclaw/openclaw.json`. Use `--allow-unconfigured` for ad-hoc/dev runs.
 - Binding beyond loopback without auth is blocked (safety guardrail).
-- `SIGUSR1` triggers a restart when authorized (`commands.restart` is enabled by default; set `commands.restart: false` to block manual restart, while gateway tool/config apply/update remain allowed). The restart first drains active command-queue tasks and active ACP turns (within `gateway.restartResilience.drainTimeoutMs`, default 30000), then closes like a stop, and only then starts a fresh process: under launchd or systemd the gateway exits and the service supervisor restarts it (launchd `KeepAlive` with `ThrottleInterval` 1, systemd `Restart=always`); otherwise the gateway spawns its own replacement and exits. Only if that respawn fails, or `OPENCLAW_NO_RESPAWN` is set, does it restart in-process instead. `wednesdayai doctor` flags a LaunchAgent with a larger or missing `ThrottleInterval` (older installs wrote 60) and offers to rewrite it.
+- `SIGUSR1` triggers a restart when authorized (`commands.restart` is enabled by default; set `commands.restart: false` to block manual restart, while gateway tool/config apply/update remain allowed). The restart first stops running chat and subagent turns at their current step (they continue after boot), then drains the remaining command-queue tasks and active ACP turns (within `gateway.restartResilience.drainTimeoutMs`, default 30000), then closes like a stop, and only then starts a fresh process: under launchd or systemd the gateway exits and the service supervisor restarts it (launchd `KeepAlive` with `ThrottleInterval` 1, systemd `Restart=always`); otherwise the gateway spawns its own replacement and exits. Only if that respawn fails, or `OPENCLAW_NO_RESPAWN` is set, does it restart in-process instead. `wednesdayai doctor` flags a LaunchAgent with a larger or missing `ThrottleInterval` (older installs wrote 60) and offers to rewrite it.
 - `SIGINT`/`SIGTERM` handlers stop the gateway process, but they don’t restore any custom terminal state. If you wrap the CLI with a TUI or raw-mode input, restore the terminal before exit.
 
 ### Options
@@ -199,7 +199,29 @@ wednesdayai gateway uninstall
 Notes:
 
 - `gateway install` supports `--port`, `--runtime`, `--token`, `--force`, `--json`.
+- `gateway restart` supports `--force` (see below).
 - Lifecycle commands accept `--json` for scripting.
+
+### Restarts and running turns
+
+Every restart is graceful unless you pass `--force`. That covers `wednesdayai gateway restart`
+from any shell (an agent's own exec tool included), the agent `gateway` tool, config changes and
+updates that need a restart, `/restart`, and a supervisor `SIGTERM`. A chat turn or subagent
+turn that is running stops at its current step, its half-written reply is not sent, and the turn
+continues after boot from what the transcript recorded. When an agent restarts the gateway itself
+with the `gateway` tool, its `note` is passed to the continued turn. A restart from inside the
+gateway still waits (up to 30 seconds) for messages that are queued but not yet started, so they
+are not lost. Cron runs, task passes and ACP turns still get the restart drain. Details: [Restart recovery](/next/run/gateway/restart-recovery#chat-turns-across-a-restart).
+
+```bash
+wednesdayai gateway restart --force
+```
+
+`--force` kills the gateway at once, with no settle or drain, and the service manager starts it
+again. Running turns still continue after boot, through crash recovery, so a forced restart costs
+at most the step in progress. Cron runs and ACP turns that were running are not drained, and
+queued messages that had not started are dropped. If the CLI cannot stop the gateway (for example,
+permission denied), the restart fails instead of falling back to a graceful one.
 
 ### Config pre-flight gate
 
