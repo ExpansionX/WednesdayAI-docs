@@ -9,8 +9,10 @@ title: "Inbox API"
 # Inbox API
 
 The inbox plugin exposes a versioned, consumer-grade client API over the gateway WebSocket:
-`inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, `inbox.v1.capabilities`, and
-`inbox.v1.folders`, plus the operator-only `inbox.v1.prefilterStatus`. The
+`inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, `inbox.v1.capabilities`,
+`inbox.v1.folders`, and the drafting methods (`inbox.v1.draft`, `inbox.v1.draftState`,
+`inbox.v1.assignAgent`, `inbox.v1.discardDraft`), plus the operator-only
+`inbox.v1.prefilterStatus`. The
 methods are registered by the inbox plugin (`extensions/inbox`) via
 `api.registerGatewayMethod` and dispatched like any other gateway method.
 
@@ -22,9 +24,10 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
 
 ## Scopes and ownership
 
-- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, and `inbox.v1.folders` require
-  `operator.sessions.read` (narrow) or operator scopes; `inbox.v1.action` requires
-  `operator.sessions.write` or operator scopes. `inbox.v1.prefilterStatus` requires
+- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, `inbox.v1.folders` and
+  `inbox.v1.draftState` require `operator.sessions.read` (narrow) or operator scopes;
+  `inbox.v1.action`, `inbox.v1.draft`, `inbox.v1.assignAgent` and `inbox.v1.discardDraft`
+  require `operator.sessions.write` or operator scopes. `inbox.v1.prefilterStatus` requires
   `operator.read` and is never admitted to narrow callers. Unclassified methods fail closed
   to `operator.admin`.
 - Ownership follows the authorization-binding decision (D8): the inbox store is
@@ -198,6 +201,58 @@ Result: `{ folders: Array<{ id, name }> }`, sorted by name. MS365 returns every 
 nested ones included; Gmail returns the account's user labels (system labels such as INBOX
 and SENT are left out). A source without folders (chat sources) returns an empty list. A
 source failure returns `UNAVAILABLE`.
+
+### Reply drafting
+
+An agent can write a reply draft for a conversation; the person reviews it and sends it with
+`inbox.v1.action` `reply`. Nothing in drafting sends mail.
+
+- The drafting agent is the conversation's assigned agent (`inbox.v1.assignAgent`), else
+  `plugins.entries.inbox.config.drafting.defaultAgent`. With neither set, drafting is off and
+  `inbox.v1.draft` answers `INVALID_REQUEST`. The default is read on every request, so a
+  config change applies without a restart.
+- A draft request is a visible message in the person's own direct chat with that agent,
+  marked as coming from the Inbox, so the person can follow up there. The subject, sender and
+  latest message are fenced as untrusted content. The agent returns the draft by calling its
+  `inbox.draft.save` tool with the draft id; only the agent and person the request named can
+  fill it, and only while it is open.
+- Draft states: `pending` (asked), `ready` (the agent saved a body; saving again replaces
+  it), `discarded` (dismissed, or replaced by a newer request), `failed` (the request could
+  not be posted), `sent`. A conversation has at most one open (`pending` or `ready`) draft.
+- A narrow caller must own the conversation's account. An operator call drafts for the
+  account's owner; an account with no owner cannot be drafted for.
+
+Draft shape: `{ id, state, agentId, body, tone, instruction, sessionKey, failure, createdAt,
+updatedAt }`. `sessionKey` is the agent chat the request went to; `body` is null until the
+agent saves.
+
+#### `inbox.v1.draft`
+
+Params: `source`, `accountId`, `threadKey` (required); `tone` (optional, at most 40
+characters, e.g. "Friendly"); `instruction` (optional, at most 1000 characters). Discards the
+conversation's open draft and posts a new request.
+
+Result: `{ draft }` in state `pending`. When the request cannot be posted the draft is marked
+`failed` and the call answers an error naming the reason: `unknown_person`, `unknown_agent`,
+`agent_not_allowed` (the person cannot use that agent) or `no_device` (the person has no
+paired device) as `INVALID_REQUEST`; `unavailable` or `not_started` as `UNAVAILABLE`.
+
+#### `inbox.v1.draftState`
+
+Params: `source`, `accountId`, `threadKey`. Result: `{ draft, agentId, assignedAgentId,
+defaultAgentId }`: the newest draft that is not discarded (or null), the agent the next
+request would go to, the conversation's override, and the configured default.
+
+#### `inbox.v1.assignAgent`
+
+Params: `source`, `accountId`, `threadKey`, `agentId` (an agent id, or null to clear the
+override). The id must name a configured agent; whether the person may use it is checked when
+a draft is requested. Result: `{ agentId, assignedAgentId }`.
+
+#### `inbox.v1.discardDraft`
+
+Params: `draftId`. Dismisses a `pending`, `ready` or `failed` draft. Result:
+`{ discarded }`, false when the draft was already closed.
 
 ### `inbox.v1.prefilterStatus`
 
