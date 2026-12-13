@@ -45,10 +45,13 @@ Chat `send` / `chat.send` / `agent` RPCs reject with `RECOVERY_NOT_READY` (`reco
 
 ## Restart window
 
-Between shutdown and the next listener, connections are refused (`ECONNREFUSED`). The window is
-bounded by the restart drain (`gateway.restartResilience.drainTimeoutMs`, default 30 s, for active
-tasks and ACP turns), then a shutdown budget of up to 25 s (15 s task dispatcher drain, 5 s
-interactive work, 5 s storage close), then boot. An idle gateway restarts in a few seconds.
+Between shutdown and the next listener, connections are refused (`ECONNREFUSED`). The gateway
+does not wait for chat turns or subagent turns to finish: it stops them at their current step and
+resumes them after boot (see [Chat turns across a restart](#chat-turns-across-a-restart)). The
+window is bounded by the restart drain (`gateway.restartResilience.drainTimeoutMs`, default 30 s,
+for the remaining tasks such as cron runs, and for ACP turns), then a shutdown budget of up to 25 s
+(15 s task dispatcher drain, 5 s interactive work, 5 s storage close), then boot. An idle gateway
+restarts in a few seconds.
 
 `listening on …` means the process is bound. `gateway ready: accepting work (startup Nms)` means
 root work is admitted; when restart recovery runs, `/readyz` returns 200 at the same point.
@@ -125,6 +128,34 @@ A `running` `off` run that belongs to the current Gateway instance is live, not 
 Ingress that is not admission-gated (the OpenAI-compatible and OpenResponses HTTP endpoints, and
 node `voice.transcript` / `agent.request`) can start one before recovery finishes. Recovery
 neither inspects nor changes it, and the run finalizes its own row.
+
+### Chat turns across a restart
+
+A chat turn (a message sent from a client or a channel) and a subagent child turn carry on after a
+gateway restart, including a restart the agent asked for itself.
+
+On a graceful stop or restart, the gateway:
+
+1. Stops taking new work.
+2. Marks each of its running chat and subagent turns `interrupted`, with a resume marker
+   (`session_run.resume_marked`) that records why it stopped.
+3. Aborts those turns at their current step. A reply that was streaming is kept as far as it got,
+   marked aborted. A tool that was running gets an error result.
+4. Waits for the remaining work (cron runs, task passes, ACP turns) within the restart drain, then
+   closes.
+
+After boot, once admission opens, each marked turn gets one hidden input on its own session. It
+tells the agent that the gateway restarted mid-turn, that the transcript is the record of what
+finished, and which tool, if any, never returned a result, so the agent checks before it repeats
+an effect. The agent's continued reply follows the session's normal route. A subagent's resumed
+child reports back to its parent once. A crash takes the same path outside cluster mode: the next
+start adopts the prior instance's `running` rows.
+
+A turn is not resumed when the person no longer has access to the agent, when it was cut off more
+than 30 minutes ago, when a later turn already ran on the session, or after 3 resumes on one
+session within 10 minutes. The person gets one notice instead, and the row ends `abandoned` with
+reason `not resumed on restart`. A resumed row ends `abandoned` with reason
+`resumed on restart`; the continued turn is a new run.
 
 ### ACP turns
 
