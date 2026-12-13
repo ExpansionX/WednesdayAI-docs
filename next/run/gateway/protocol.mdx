@@ -2105,6 +2105,45 @@ A link grants the supervisor nothing else: session visibility (ADR 2243) and age
 Other errors (`INVALID_REQUEST`, `error.details.reason`): `care_person_required` (a non-admin
 connection with no person), `care_unknown_person`, `care_self_link`.
 
+### `care.alerts.*`
+
+Care alerts (#3116, ADR 3116, contract 4.17) are raised by an agent's `care_alert` tool in the
+member's own direct turn, or by a plugin through `api.care.raiseAlert`. Each alert is about one
+member and is routed once, when it is raised: to the supervisors of the member's active links;
+when it implicates a supervisor, to the member's safe contacts instead, else to the care admins
+minus every supervisor of the member. With nobody to route to it goes to the care admins and is
+marked `delivery: "undelivered"` (stored with no recipients when there are none). The
+recipients are fixed: ending a link later does not remove anyone from an existing alert.
+
+An alert is `{id, ref, member, agentId, severity, category, note, implicatesSupervisor, delivery,
+state, acknowledgedBy?, acknowledgedAtMs?, resolvedBy?, resolvedAtMs?, resolutionNote?,
+createdAtMs, updatedAtMs, revision, recipients?}`. `ref` is `CA-<n>`, numbered per member;
+`severity` is `red` or `amber`; `state` is `open`, `acknowledged` or `resolved`. Each caller gets
+their own view: a recipient's never includes `recipients`, and names who acknowledged or
+resolved only when that was the caller; the member's lists who was told (`{person, reason,
+label?}`, `reason` `link`, `safe-contact` or `care-admin`); an admin's is complete, except that an
+admin connection on a device owned by a supervisor of the member never sees that member's alerts
+that implicate a supervisor.
+
+- `care.alerts.list` `{member?, state?, limit?, beforeMs?}` → `{alerts}` (`operator.read`,
+  narrow-admitted), newest first. A person sees the alerts they were told about and the alerts
+  about them; an `operator.admin` connection sees every alert. `beforeMs` pages back.
+- `care.alerts.get` `{id}` → `{alert}`. An alert the caller may not see answers `care_not_found`.
+- `care.alerts.ack` `{id, expectedRevision}` → `{alert}` (`operator.write`, narrow-admitted):
+  `open` to `acknowledged`. `care.alerts.resolve` `{id, expectedRevision, note?}` → `{alert}`:
+  any open state to `resolved`. Only a recipient may write (`care_not_allowed`; the member is not
+  one), at the stored revision (`care_revision_conflict`); an alert already in that state answers
+  `care_alert_state`. Either stops the red re-notify.
+- `care.alert` `{alert}` is sent on raise, ack and resolve to the recipients' connections and the
+  member's (the member's only for alerts their own agent turn raised), each with their own view,
+  on the gateway that made the change. Other gateways' clients see it on their next list.
+
+Each recipient's phone gets an APNs push of kind `care`: title "Care", body "New alert" (red,
+`time-sensitive`) or "New note" (amber, `active`), with no name, note or category, and
+`wai: {kind: "care", id}` for registrations with `watchAnswers: 2`. Care pushes are never muted.
+An open red alert is pushed again every `care.alerts.redRenotifyMinutes` (default 30) until a
+recipient acknowledges or resolves it; in a cluster, exactly one gateway sends each repeat.
+
 ### `client.attention.set`
 
 A connection reports whether the person can see it right now (S6, #3042). The web client sends
