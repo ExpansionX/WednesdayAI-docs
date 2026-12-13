@@ -285,10 +285,52 @@ they are part of, from any of their devices. A safe contact is someone who will 
 member's alerts that involve one of their supervisors, so a safe contact can never also be a
 supervisor of that member.
 
-A link gives the supervisor no extra access today: they cannot read the member's conversations
-or use the member's agents. Supervisor alerts and topic reports build on these links in later
-releases (#3097). Links are stored in the session database (SQLite or Postgres), so they need SQL
-session storage.
+A link gives the supervisor no extra access: they cannot read the member's conversations or use
+the member's agents. Links are stored in the session database (SQLite or Postgres), so they need
+SQL session storage.
+
+### Care alerts
+
+An agent can raise a **care alert** when something the member says worries it. Turn it on for
+each agent that should be able to, with `tools.careAlert: true` in its `agents.list` entry; the
+agent then gets a `care_alert` tool, only in turns the member starts themselves in a direct chat
+(never in cron, heartbeat, sub-agent or group turns).
+
+```json5
+{
+  care: { enabled: true, adminRecipients: ["david"], alerts: { redRenotifyMinutes: 30 } },
+  agents: { list: [{ id: "pebble", tools: { careAlert: true } }] },
+}
+```
+
+Who is told is decided when the alert is raised:
+
+- Normally, every supervisor linked to the member.
+- If the member says a supervisor is the problem, no supervisor at all: the member's safe
+  contacts, or, without one, the care admins who do not supervise the member.
+- If nobody fits, the care admins, and the alert is marked not delivered.
+
+Recipients get a discreet phone notification, "Care · New alert" (red) or "Care · New note"
+(amber), with no name or details. They read the note in the app and acknowledge or resolve it. A
+red alert nobody acknowledges is pushed again every 30 minutes (`care.alerts.redRenotifyMinutes`).
+The member's agent can tell them who will see a note ("Mum and Dad", or "a safe adult") and
+whether it has been seen. Topic reports build on these links in a later release (#3097).
+
+Plugins use the same path (SDK 2.74, plugin contract 2.18):
+
+```ts
+const { ref, delivered, seenBy } = await api.care.raiseAlert({
+  member: "maya",
+  agentId: "pebble",
+  severity: "amber",
+  category: "wellbeing",
+  note: "Maya has said three times this week that she is not sleeping.",
+});
+const { alerts } = await api.care.alertState("maya", "pebble"); // open + resolved in 7 days
+```
+
+The host stamps the alert's source with the plugin's id. `raiseAlert` rejects when care is off,
+the member is not a person, or the severity, category or note (1 to 1,000 characters) is invalid.
 
 ## Gateway RPCs
 
