@@ -9,8 +9,8 @@ title: "Inbox API"
 # Inbox API
 
 The inbox plugin exposes a versioned, consumer-grade client API over the gateway WebSocket:
-`inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, and `inbox.v1.capabilities`, plus
-the operator-only `inbox.v1.prefilterStatus`. The
+`inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, `inbox.v1.capabilities`, and
+`inbox.v1.folders`, plus the operator-only `inbox.v1.prefilterStatus`. The
 methods are registered by the inbox plugin (`extensions/inbox`) via
 `api.registerGatewayMethod` and dispatched like any other gateway method.
 
@@ -22,7 +22,7 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
 
 ## Scopes and ownership
 
-- `inbox.v1.list`, `inbox.v1.thread`, and `inbox.v1.capabilities` require
+- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, and `inbox.v1.folders` require
   `operator.sessions.read` (narrow) or operator scopes; `inbox.v1.action` requires
   `operator.sessions.write` or operator scopes. `inbox.v1.prefilterStatus` requires
   `operator.read` and is never admitted to narrow callers. Unclassified methods fail closed
@@ -40,6 +40,26 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
   denied. Unowned accounts stay operator-visible only; operator/system sees everything.
   Enforcement sits in the method handler, never client-side.
 - A narrow caller with no owned accounts gets an empty result, not an error.
+- Mailbox-changing actions are off until the operator allows each one in
+  `plugins.entries.inbox.grants.inbox.actions`: `archive`, `label`, `mark-read`,
+  `mark-unread`, `reply`, `delete` and `move`. An action left out is refused with
+  `INVALID_REQUEST`; `availableActions` and `inbox.v1.capabilities` still list it, since they
+  describe what the source supports, not the grant. For example, to allow triage, delete and
+  move but keep replies off:
+
+  ```json5
+  {
+    plugins: {
+      entries: {
+        inbox: {
+          grants: {
+            inbox: { actions: ["archive", "label", "mark-read", "mark-unread", "delete", "move"] },
+          },
+        },
+      },
+    },
+  }
+  ```
 
 ## Methods
 
@@ -59,6 +79,7 @@ Params:
 | `policyFlag`      | string, optional  | `financial`, `legal`, `safety`, `low-confidence`                                                              |
 | `reviewQueueOnly` | boolean, optional | items where `category='Unclear'` or `policyFlag` is set                                                       |
 | `needsYouOnly`    | boolean, optional | items whose thread awaits the owner's reply (`replyState` `to_reply`), `category='Unclear'` or a `policyFlag` |
+| `query`           | string, optional  | search subject, sender and body (at most 200 characters, trimmed); combines with every other filter           |
 | `includeArchived` | boolean, optional | also return archived items (default: excluded)                                                                |
 | `includeDeleted`  | boolean, optional | also return source-deleted (tombstoned) items (default: excluded)                                             |
 | `limit`           | number, optional  | page size                                                                                                     |
@@ -96,13 +117,14 @@ Performs a triage action on one item by id.
 
 Params:
 
-| Param      | Type             | Notes                                                                                             |
-| ---------- | ---------------- | ------------------------------------------------------------------------------------------------- |
-| `id`       | string           | item id (`<source>:<account_id>:<source_id>`)                                                     |
-| `action`   | string           | one of `archive`, `label`, `mark-read`, `mark-unread`, `reply`, `convert-to-task`, `recategorize` |
-| `label`    | string, optional | required for `action: "label"`                                                                    |
-| `text`     | string, optional | the composed message for `action: "reply"`                                                        |
-| `category` | string, optional | the target category for `action: "recategorize"`                                                  |
+| Param      | Type             | Notes                                                                                                               |
+| ---------- | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `id`       | string           | item id (`<source>:<account_id>:<source_id>`)                                                                       |
+| `action`   | string           | one of `archive`, `label`, `mark-read`, `mark-unread`, `reply`, `delete`, `move`, `convert-to-task`, `recategorize` |
+| `label`    | string, optional | required for `action: "label"`                                                                                      |
+| `text`     | string, optional | the composed message for `action: "reply"`                                                                          |
+| `category` | string, optional | the target category for `action: "recategorize"`                                                                    |
+| `folderId` | string, optional | required for `action: "move"`: a folder id from `inbox.v1.folders`                                                  |
 
 Result: `{ ok, reason? }` — `reason` is set when `ok` is false.
 
@@ -113,6 +135,12 @@ Action semantics:
   `{ ok: false, reason: "confirmation-denied" }`; an approval timeout surfaces as
   `{ ok: false, reason: "confirmation-timeout" }`.
 - `convert-to-task` returns `{ ok: false, reason: "unsupported until the task bridge lands" }`.
+- `delete` moves the message to the source's trash (MS365 Deleted Items, Gmail Trash), where
+  the mailbox can still restore it; it is never a permanent delete. The item is tombstoned
+  at once, so it leaves every list. Requires the `delete` grant.
+- `move` files the message in `folderId` (an MS365 mail folder, or a Gmail label, which also
+  takes it out of the inbox) and marks the item archived, so it leaves the inbox views.
+  Requires the `move` grant.
 - `recategorize` is store-level: it writes an inbox correction, sets
   `category_source='manual'`, and clears the policy flag. It needs no source adapter and
   never touches the source.
@@ -153,6 +181,18 @@ in the strict protocol schema — any declared registry change forces a protocol
 declaration waits for the next one. Tolerant readers must accept the field's presence
 (and treat an absent `caller` as `null` — older gateways never send it); validators pinned
 to the generated schema cannot read the new field until then.
+
+### `inbox.v1.folders`
+
+Lists one account's move destinations, read live from the source and cached for ten
+minutes per account.
+
+Params: `source` (required), `accountId` (required). A narrow caller must own the account.
+
+Result: `{ folders: Array<{ id, name }> }`, sorted by name. MS365 returns every mail folder,
+nested ones included; Gmail returns the account's user labels (system labels such as INBOX
+and SENT are left out). A source without folders (chat sources) returns an empty list. A
+source failure returns `UNAVAILABLE`.
 
 ### `inbox.v1.prefilterStatus`
 
