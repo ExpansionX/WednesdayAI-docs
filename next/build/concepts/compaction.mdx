@@ -207,6 +207,35 @@ so a future recovery can tell them apart from older batches. Every `summaryDag.*
 key (chunk budget, fanouts, sweep caps, fresh tail, narration targets, advisor deadline)
 is documented in [Gateway configuration reference](/next/run/gateway/configuration-reference).
 
+## Live context assembly
+
+By default every turn sends the session transcript (as compaction has shaped it). With
+`agents.defaults.compaction.summaryDag.assembly: "core"` (or
+`agents.list[].summaryDag.assembly`, or a session's `contextAssembly` set through
+`sessions.patch`, which wins over both), core builds each turn's history from the summary
+DAG instead:
+
+- Older turns covered by a summary appear as that summary, in position; the newest
+  `summaryDag.freshTailMessages` turns (and the latest user turn) stay raw.
+- Rendered summaries reach the model as a user message that opens with
+  `[Earlier in this conversation: …]`, followed by a short assistant acknowledgement. The
+  raw turns are never deleted and stay searchable.
+- A context advisor plugin (`context.advise`) can steer the history (pin, evict, swap in,
+  overlay, index); when it fails or is slow, the last validated plan replays.
+- The history is built once per run and stays byte-identical across the run's model calls.
+
+Core takes a turn only when no plugin claims the session's `compaction` or
+`message-render` stage. Owners are asked with `contextAssembly: "core"`, so a plugin ready
+to hand over declines the session (and keeps its own history hooks quiet: context hooks
+see `contextAssembly: "core"` on such turns). While a plugin still claims the session the
+turn stays on the transcript path and the gateway logs
+`context assembly: core requested but <plugin> still claims <stage>` once.
+
+If assembly cannot run (no sqlite/postgres backend, the store is behind the transcript,
+the newest turns alone exceed the budget, or it takes over 2 seconds) the turn uses the
+transcript as before. `/context detail` shows `History assembly: core (…)` or
+`History assembly: legacy (<reason>)` for runs where core assembly was requested.
+
 ## Context window source
 
 Context window is model-specific. WednesdayAI uses the model definition from the configured provider catalog to determine limits.
