@@ -2300,6 +2300,36 @@ Contract:
   (raw text, no title framing). If that owner's `context.project` handler fails and is
   quarantined, the lanes return to core rendering for the rest of the run.
 
+### Register a context owner (summary scopes)
+
+The `summary-scope` stage sorts a conversation's summary DAG into opaque scopes, such as a
+person's Spaces, so [live context assembly](/next/build/concepts/compaction#scoped-history-spaces) serves
+the person's current scope first.
+
+```ts
+api.registerContextOwner({
+  stages: ["summary-scope"],
+  ownsSession: () => false,
+  summaryScopes: async ({ entries }) => entries.map((entry) => spaceAt(entry.timestampMs)),
+  activeScope: async ({ sessionKey }) => currentSpace(sessionKey),
+});
+```
+
+Contract:
+
+- Both `summaryScopes` and `activeScope` are required; registering the stage without them is
+  rejected with a `PLUGIN_REGISTER_ERROR` diagnostic.
+- The stage is not gated by `ownsSession`: core asks the first loaded plugin that registered it,
+  for every session.
+- `summaryScopes({ agentId, sessionKey, entries })` runs when the producer cuts new leaves. It
+  returns one scope (or `undefined`) per entry, in order. A summary never spans two scopes, and
+  condensation never merges two scopes.
+- `activeScope({ agentId, sessionKey, sessionId })` runs once per turn, inside the assembly
+  deadline.
+- A scope is any string of 1 to 200 characters (trimmed). A throw, a timeout (2 seconds for
+  `summaryScopes`, 0.5 seconds for `activeScope`) or a malformed answer leaves history unscoped
+  and warns once per plugin. Turns that a failed `summaryScopes` call covered stay unscoped.
+
 ### Register a context advisor
 
 `api.registerContextAdvisor` lets your plugin steer how core assembles a session's conversation
