@@ -302,7 +302,10 @@ Isolated jobs run a dedicated agent turn in session `cron:<jobId>`.
 Key behaviors:
 
 - Prompt is prefixed with `[cron:<jobId> <job name>]` for traceability.
-- Each run starts a **fresh session id** (no prior conversation carry-over).
+- Each run starts a **fresh session id** (no prior conversation carry-over) by default. Set
+  `payload.context: "continue"` (CLI `--context continue`) to keep the job's session and its
+  conversation from run to run instead; the session reset policy still applies. `"fresh"` is the
+  default.
 - Default behavior: if `delivery` is omitted, isolated jobs announce a summary (`delivery.mode = "announce"`).
 - `delivery.mode` chooses what happens:
   - `announce`: deliver a summary to the target channel and post a brief summary to the main session.
@@ -359,7 +362,8 @@ Three payload kinds are supported:
 - `wakeGate`: main-session only, evaluates a gate/check and nudges only when there is work.
 
 A heartbeat job is an `agentTurn` that carries `payload.heartbeat` settings. It runs on the
-agent's main session (`sessionTarget: "main"`), follows the heartbeat contract, and fires on a
+agent's main session (`sessionTarget: "main"`) unless `isolatedSession` or `payload.context` moves it
+into a `:heartbeat` session, follows the heartbeat contract, and fires on a
 fixed slot within its `every` interval; a missed slot is not replayed. The gateway creates these
 jobs from `agents.*.heartbeat` once; see [Heartbeat](/next/run/gateway/heartbeat#heartbeats-are-automation-jobs).
 
@@ -368,6 +372,10 @@ Common `agentTurn` fields:
 - `message`: required text prompt.
 - `model` / `thinking`: optional overrides (see below).
 - `timeoutSeconds`: optional timeout override.
+- `context`: `fresh` or `continue`. On an isolated job it decides whether each run starts a new
+  session (`fresh`, the default) or continues the job's own conversation. On a heartbeat job, unset
+  keeps the existing behaviour (the main session unless `isolatedSession` is true); setting it moves
+  the heartbeat into its own `:heartbeat` session: `fresh` per run, or one `continue` session across runs.
 
 Delivery config:
 
@@ -895,6 +903,18 @@ wednesdayai cron add \
   --announce \
   --channel whatsapp \
   --to "+15551234567"
+```
+
+Recurring isolated job that keeps its own conversation between runs:
+
+```bash
+wednesdayai cron add \
+  --name "Inbox watcher" \
+  --cron "*/30 * * * *" \
+  --session isolated \
+  --message "Check the inbox; note what changed since your last check." \
+  --context continue \
+  --no-deliver
 ```
 
 Recurring cron job with explicit 30-second stagger:
