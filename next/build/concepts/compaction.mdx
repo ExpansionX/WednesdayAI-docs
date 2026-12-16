@@ -257,6 +257,29 @@ plugin can still shape the transcript; an assembly that misses the deadline neve
 its plan for later turns. `/context detail` shows `History assembly: core (…)` or
 `History assembly: legacy (<reason>)` for runs where core assembly was requested.
 
+### Idle condensation
+
+With live context assembly on, a session that goes quiet is condensed while you are away, so
+the first turn after a long break does not resend the whole fresh tail. When the session has
+been idle for `agents.defaults.compaction.idle.afterMinutes`, core:
+
+1. Records an idle boundary in the session log (an `openclaw.idle-boundary` entry with the
+   fire time and the newest message seq).
+2. Has the summarizer (the same model chain as the per-turn trigger) summarize everything
+   above the newest `idle.keepRecentMessages` messages, including turns inside the fresh tail.
+   The summaries are held, not used yet.
+3. On your next message, if the provider's prompt cache has expired (or its lifetime is
+   unknown), the held summaries are published first and that turn is sent on the condensed
+   history. If the cache is still warm, they are dropped and the turn sends the full history,
+   so a warm cache is never broken.
+
+A message that arrives while the summaries are being made cancels them. Sessions whose last
+request was under `idle.minPromptTokens` (default 50,000) are skipped, as are runs that
+failed or did not use core assembly. Held summaries live in the gateway's memory, so a
+restart drops them; nothing is lost, the raw turns stay in the log. The cache lifetime is
+known for direct Anthropic models (5 minutes, or 60 with `cacheRetention: "long"`) and for
+Bedrock models with an explicit `cacheRetention`; anything else counts as expired.
+
 ## Context window source
 
 Context window is model-specific. WednesdayAI uses the model definition from the configured provider catalog to determine limits.
