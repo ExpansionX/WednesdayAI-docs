@@ -230,11 +230,13 @@ to keep them.
 
 ### Schedules
 
-Cron supports three schedule kinds:
+Cron supports four schedule kinds:
 
 - `at`: one-shot timestamp via `schedule.at` (ISO 8601).
 - `every`: fixed interval (ms).
 - `cron`: 5-field cron expression (or 6-field with seconds) with optional IANA timezone.
+- `idle`: runs in a person's chat after that chat has been quiet for `schedule.afterMs`. See
+  [Idle automations](#idle-automations).
 
 Cron expressions use `croner`. If a timezone is omitted, the Gateway host’s
 local timezone is used.
@@ -250,6 +252,58 @@ For any cron schedule, you can set an explicit stagger window with `schedule.sta
 - `--stagger 30s` (or `1m`, `5m`) to set an explicit stagger window.
 - `--exact` to force `staggerMs = 0`.
 
+### Idle automations
+
+An idle automation runs when a chat goes quiet, not at a clock time. Each matching chat keeps its
+own idle clock: if Alex last wrote at 11:00 and Sam at 13:04, a 30-minute journal automation runs
+in Alex's chat at 11:30 and in Sam's chat at 13:34.
+
+```json5
+{
+  name: "Journal",
+  agentId: "psychologist",
+  schedule: {
+    kind: "idle",
+    afterMs: 1800000, // 30 minutes; 60000 (1 minute) to 604800000 (7 days)
+    people: "*", // or ["alex", "sam"]
+    sessionTypes: ["direct"], // any of "direct", "group", "thread"; default ["direct"]
+  },
+  sessionTarget: "main",
+  payload: {
+    kind: "agentTurn",
+    message: "Write today's journal entry from this conversation.",
+    chatVisibility: "hidden", // or "note"
+  },
+  delivery: { mode: "none" },
+}
+```
+
+How it runs:
+
+- **Who.** `people: "*"` matches everyone allowed to use the job's agent (per-person agent access).
+  A list matches only those people. Group chats and threads have no single person, so `"*"`
+  matches every group or thread chat of that agent when you include those types, and those runs
+  are not attributed to anyone.
+- **When.** Only a real message from a person starts or restarts a chat's clock. Any person's
+  message ends the quiet period, including someone the automation does not target. Heartbeats, cron
+  runs and the automation's own turn do not. The automation runs once per quiet period, then waits
+  for the next message.
+- **Where.** The run is a turn in that person's own chat with the job's agent, attributed to that
+  person, never the agent's shared `main` session. It uses the chat's own model and settings, so
+  `model`, `thinking`, `timeoutSeconds`, `lightContext` and `context` are refused on idle jobs,
+  as are `identity`, `deleteAfterRun` and any delivery other than `none`.
+- **What you see.** `chatVisibility: "hidden"` (the default) keeps the turn and its reply out of
+  the chat; it still lands in the session history. `"note"` shows the reply as a collapsed
+  "Automation note" in the chat.
+- **Order.** In a chat that also has [idle condensation](/next/build/concepts/compaction#idle-condensation),
+  a due idle automation runs first, and condensation waits for the next quiet period.
+- **Restarts.** Idle clocks live in the gateway's memory. After a restart, a chat's clock starts
+  again with its next message.
+
+If `afterMs` is longer than the model's prompt-cache lifetime, `cron.add` and `cron.update` return a
+warning (the job is still saved): "This runs after the provider cache has expired, so each run
+re-reads the full history at full price." The CLI prints it and the console shows it after saving.
+
 ### Main vs isolated execution
 
 Cron exposes three user-facing job types:
@@ -257,6 +311,8 @@ Cron exposes three user-facing job types:
 - `Timeline message`: `sessionTarget: "main"` with `payload.kind: "systemEvent"`.
 - `Assistant task`: `sessionTarget: "isolated"` with `payload.kind: "agentTurn"`.
 - `Check first, then nudge`: `sessionTarget: "main"` with `payload.kind: "wakeGate"`.
+- `When a chat goes quiet`: `schedule.kind: "idle"` with `payload.kind: "agentTurn"`, run in each
+  matching person's chat (see [Idle automations](#idle-automations)).
 
 #### Main session jobs (timeline messages and wake gates)
 
@@ -641,7 +697,10 @@ Recurring, main-session wake-gate job:
 
 Notes:
 
-- `schedule.kind`: `at` (`at`), `every` (`everyMs`), or `cron` (`expr`, optional `tz`).
+- `schedule.kind`: `at` (`at`), `every` (`everyMs`), `cron` (`expr`, optional `tz`), or `idle`
+  (`afterMs`, `people`, optional `sessionTypes`; see [Idle automations](#idle-automations)).
+- `cron.add` and `cron.update` return the saved job; for an idle job past the model's cache
+  lifetime the response also carries `warnings: string[]`.
 - `schedule.at` accepts ISO 8601 (timezone optional; treated as UTC when omitted).
 - `everyMs` is milliseconds.
 - `sessionTarget` must be `"main"` or `"isolated"` and must match `payload.kind`.

@@ -53,7 +53,7 @@ Constants are exported once from `src/agents/system-prompt.ts` and imported by t
 
 Which side of the boundary a section renders on is fixed by its slot. `src/agents/system-prompt-slots.ts` lists every slot with its tier: agent-tier slots render before the marker, session-tier slots after it. The file also lists the render order of the sections (ADR 2105).
 
-One agent-tier slot is plugin-provided per model: a plugin that registers `api.registerModelGuidance` (ADR 2632 amendment) supplies the `modelAdapter` slot's `## Model Guidance` section, rendered directly after the identity line and above the cache boundary. Core resolves the first non-empty block in registration order for the run's provider/model, trims its text, renders the heading itself (blocks carry no heading), and reports the block's `source` as the slot owner in the prompt report. It renders in `full` and `minimal` modes; `none` stays identity-only. Runs with plugin hooks disabled resolve no guidance. The bundled Bifrost plugin ships the GLM text — see [Bifrost](/next/run/providers/bifrost).
+One agent-tier slot is plugin-provided per model: a plugin that registers `api.registerModelGuidance` (ADR 2632 amendment) supplies the `modelAdapter` slot's `## Model Guidance` section, rendered directly after the identity line and above the cache boundary. Core resolves the first non-empty block in registration order for the run's provider/model, trims its text, renders the heading itself (blocks carry no heading), and reports the block's `source` as the slot owner in the prompt report. It renders in `full` and `minimal` modes; `none` stays identity-only. Runs with plugin hooks disabled resolve no guidance. The bundled Bifrost plugin ships the GLM text — see [Bifrost](/next/run/providers/bifrost). When the section renders and `SOUL.md` is loaded, the Project Context SOUL line adds that `## Model Guidance` takes precedence over persona files for reply length and structure; prompts without guidance are unchanged.
 
 Two additive slots accept plugin content: `custom.agent` is the last agent-tier placement (above the cache boundary) and `custom.session` renders directly before `## Runtime`, so no plugin-provided section can follow the runtime section. Blocks come from `before_prompt_build` (`prependSystemContext`, `appendSystemContext`) and from the deprecated `context.collect` `prependSystemPrompt`/`appendSystemPrompt` aliases. Each non-empty block renders as `## Plugin context (source: plugin:<id>)` followed by the block text (internal blank lines preserved), in priority order (ties keep arrival order); blank blocks are skipped. A hook `systemPrompt` that does not contain the base prompt renders as one of these labeled blocks instead of replacing the prompt; a full replacement (equal to or extending the base) still replaces the prompt — the other plugins' blocks keep their placements before `## Runtime` and only the replacing plugin's own suffix is appended at the very end of the prompt — and when several handlers return replacements the highest-priority one wins with a warning naming the rest (ADR 2105).
 
@@ -92,6 +92,8 @@ The effective system prompt is assembled in three tiers, lowest to highest, each
 3. **`agents.list[].systemPrompt`** - a single agent's overrides, merged over the defaults.
 
 `AGENTS.md` and the other workspace persona files are injected through the `projectContext` section rather than as standalone config. The file list comes from `projectContext.files`, and when an override supplies `files` that list is authoritative and ordered (it replaces the lower tier rather than merging). Because `AGENTS.md` rides inside the same merged precedence, config `systemPrompt` and workspace `AGENTS.md` cannot silently diverge - both resolve through the tiers above.
+
+**Model Guidance vs persona files.** Config tiers do not rank prompt content. Between a plugin's `## Model Guidance` section and the persona files (`SOUL.md`, `IDENTITY.md`), guidance wins for reply length and structure and the persona keeps tone and language; the SOUL line states this whenever both are present (ADR 3151).
 
 The `preset` field chooses a starting shape:
 
@@ -188,6 +190,8 @@ Bootstrap files are trimmed and appended under **Project Context** so the model 
 - `HEARTBEAT.md`
 - `BOOTSTRAP.md` (only on brand-new workspaces)
 - `MEMORY.md` and/or `memory.md` (when present in the workspace; either or both may be injected)
+
+When `SOUL.md` is loaded, Project Context tells the model to embody its persona and tone; when a `## Model Guidance` section also renders, that line adds that the guidance governs reply length and structure.
 
 Without `systemPrompt.sections.projectContext.files`, this legacy bootstrap list remains the default. All loaded bootstrap files are **injected into the context window** on every turn, which
 means they consume tokens. Keep them concise — especially `MEMORY.md`, which can
