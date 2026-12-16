@@ -265,15 +265,21 @@ been idle for `agents.defaults.compaction.idle.afterMinutes`, core:
 
 1. Records an idle boundary in the session log (an `openclaw.idle-boundary` entry with the
    fire time and the newest message seq).
-2. Has the summarizer (the same model chain as the per-turn trigger) summarize everything
-   above the newest `idle.keepRecentMessages` messages, including turns inside the fresh tail.
-   The summaries are held, not used yet.
+2. Summarizes everything above the newest `idle.keepRecentMessages` messages, including
+   turns inside the fresh tail. While the provider's prompt cache from your last turn is
+   still warm, the session's own model writes the summaries: core resends that last request
+   (same system prompt, tools and settings) with the reply and a summarize instruction
+   appended, so the provider reads the whole conversation from cache. Otherwise, or if that
+   fails, the summarizer (the same model chain as the per-turn trigger) writes them. The
+   summaries are held, not used yet.
 3. On your next message, if the provider's prompt cache has expired (or its lifetime is
    unknown), the held summaries are published first and that turn is sent on the condensed
    history. If the cache is still warm, they are dropped and the turn sends the full history,
    so a warm cache is never broken.
 
-A message that arrives while the summaries are being made cancels them. Sessions whose last
+A message that arrives while the summaries are being made cancels them. If an
+[idle automation](/next/use/automation/cron-jobs#idle-automations) is due in the same chat, it runs first
+and condensation waits for the next quiet period. Sessions whose last
 request was under `idle.minPromptTokens` (default 50,000) are skipped, as are runs that
 failed or did not use core assembly. Held summaries live in the gateway's memory, so a
 restart drops them; nothing is lost, the raw turns stay in the log. The cache lifetime is
