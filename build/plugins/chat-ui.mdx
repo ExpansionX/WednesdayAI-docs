@@ -1,0 +1,347 @@
+---
+summary: "Ship a chat UI plugin: a browser entry module that adds panels to the web client sidebar's Apps list, with per-user data via plugins.chatUi.request"
+read_when:
+  - You want to add a panel to the web client sidebar's Apps list from a plugin
+  - Your panel shows end-user data and you need the chatUser handler contract
+  - The web client does not load your chat UI and you need the failure rules
+title: "Chat UI plugins"
+audience: developer
+sources:
+  - src/plugin-sdk/chat-ui.ts
+  - src/plugins/manifest.ts
+  - src/gateway/plugin-chat-ui.ts
+  - src/gateway/server-methods/plugins-chat-ui.ts
+  - src/config/types.gateway-consoles.ts
+  - apps/web/src/plugins/chat-ui-store.ts
+  - apps/web/src/plugins/chat-ui-host.ts
+  - apps/web/src/apps/registry.ts
+  - apps/web/src/plugins/chat-ui-kit.ts
+generated: 2026-11-12
+---
+
+# Chat UI plugins
+
+A chat UI plugin ships **one browser ES module**. After the operator allowlists the plugin, the
+web client imports the module, calls its `activate(host)`, and the plugin mounts its own DOM into
+the right-panel slot shared with Canvas and Inbox. Each registered panel joins the sidebar's
+**Apps** list, which holds the built-in apps and the plugin panels in one A–Z order; the panel's
+slot picks its icon. The sidebar has no disabled entries: installing new plugins from the client
+is not part of this tier (ADR 0634, amending ADR 0113; ADR 2916).
+
+The contract is deliberately small, like `plugin-sdk/control-ui` for the operator console, and
+the two are not compatible: chat panels are single-slot and scoped to the signed-in **end user**,
+not the operator.
+
+## Declare the entry in the manifest
+
+Add an optional `chatUi` object to `openclaw.plugin.json`:
+
+```json
+{
+  "id": "memory-extension",
+  "configSchema": { "type": "object" },
+  "chatUi": {
+    "entry": "ui/index.js",
+    "methods": ["memory-extension.notes.list"]
+  }
+}
+```
+
+- `entry` follows the `controlUi` rules: a **relative** `.js` or `.mjs` path in a subdirectory of
+  the plugin root. Root-level entries, absolute paths, `..` segments, intermediate `.` segments
+  and `.ts` sources are rejected when the manifest loads. The gateway serves the entry's
+  directory (and everything under it) at `/__openclaw__/plugin-chat-ui/<plugin-id>/<path>`,
+  so put only browser assets there — use a dedicated output directory such as `dist/chat-ui/`.
+- `methods` lists the plugin gateway methods the browser side may call. Each name must be
+  non-empty and start with your own plugin id followed by a dot, for example
+  `memory-extension.notes.list`. A method without the prefix is rejected at manifest load, so a
+  chat panel can never proxy another plugin's methods. A method the browser calls but that is
+  not in `methods` fails with "method not exposed to chat UI".
+
+## Allowlist the plugin
+
+Chat UI is opt-in per plugin. The operator lists trusted plugin ids:
+
+```json5
+{
+  gateway: {
+    webClient: {
+      pluginUi: {
+        allow: ["memory-extension"],
+      },
+    },
+  },
+}
+```
+
+Default is **none**: a plugin with a manifest `chatUi.entry` but no allow entry contributes
+nothing (no sidebar entries, no panels, and its assets answer 404). This allowlist is separate
+from `gateway.controlUiV2.pluginUi.allow` on purpose: letting a plugin run in the operator
+console and letting it run for every chat user are different trust decisions.
+
+## Install the SDK import
+
+```ts
+import { defineChatUiPlugin } from "wednesdayai/plugin-sdk/chat-ui";
+```
+
+## The contract
+
+A plugin module default-exports `defineChatUiPlugin({ id, activate })`:
+
+```js
+import { defineChatUiPlugin } from "wednesdayai/plugin-sdk/chat-ui";
+
+export default defineChatUiPlugin({
+  id: "memory-extension",
+  activate(host) {
+    return host.ui.registerPanel({
+      id: "notes",
+      label: "Memory notes",
+      slot: "memory",
+      async mount(el, { host, signal }) {
+        el.textContent = "Loading...";
+        const { notes } = await host.request("memory-extension.notes.list");
+        if (signal.aborted) return;
+        el.textContent = notes.map((n) => n.title).join("\n");
+        return () => {
+          el.textContent = "";
+        };
+      },
+    });
+  },
+});
+```
+
+The essentials:
+
+- `id` **must equal the plugin manifest id**; activation fails otherwise.
+- `activate(host)` may be async and may return a disposer. It must finish within **10 seconds**;
+  a slower activation is aborted and reported as a failure. Failures are isolated per plugin:
+  one broken plugin never breaks the web client, and other plugins still load.
+- `mount(container, { host, signal })` builds DOM inside the given element and returns an
+  optional `dispose()`. The host aborts `signal` and calls the disposer when the panel closes or
+  the connection resets. If `mount` throws, the host aborts `signal` and empties the container
+  at once, then shows the failure note. This is framework-free: bundle your own framework inside
+  the module.
+- Registration inputs are validated: panel `id` matches `/^[a-z0-9][a-z0-9._-]{0,63}$/`,
+  `label` is 1 to 48 characters, `slot` is one of `memory`, `calendar`, `extension`, and panel
+  ids are unique per plugin. Only one panel across all plugins may claim a given `memory` or
+  `calendar` slot: the first registration wins (plugins activate in listed order) and the loser
+  fails with "chat UI slot already registered".
+
+### The host
+
+`ChatUiHost` (from the same subpath) carries:
+
+| Member                    | Behaviour                                                                                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `apiVersion`              | Always `1`.                                                                                                                                                                                      |
+| `pluginId`                | The manifest plugin id.                                                                                                                                                                          |
+| `signal`                  | Aborted when the web client resets the plugin: on hello/reconnect, on stop, or on activation failure.                                                                                            |
+| `basePath`                | The web client base path.                                                                                                                                                                        |
+| `request(method, params)` | Calls one of this plugin's manifest `chatUi.methods` **as the signed-in user**, via `plugins.chatUi.request`. Calling an undeclared method rejects with "method not declared in chatUi.methods". |
+| `ui.registerPanel(panel)` | Adds a panel. Returns a disposer.                                                                                                                                                                |
+
+There is no `onEvent` and no navigation in apiVersion 1: gateway events are not filtered per
+user, so a chat panel must re-query through `request` when it needs fresh data.
+
+### Slots and the sidebar
+
+| Slot        | Sidebar effect                                    |
+| ----------- | ------------------------------------------------- |
+| `memory`    | Joins the **Apps** list with the `memory` icon.   |
+| `calendar`  | Joins the **Apps** list with the `calendar` icon. |
+| `extension` | Joins the **Apps** list with the `puzzle` icon.   |
+
+The Apps list orders every entry A–Z by label, ignoring case, and breaks ties by key (ADR 2916):
+a panel's place follows its label, not the order plugins register.
+
+All panels render in the right-panel slot shared with Canvas and Inbox; opening a chat panel
+closes Canvas or Inbox and vice versa.
+
+## The chatUser handler contract
+
+The browser never reaches your gateway method directly. Every `host.request` goes through the
+`plugins.chatUi.request` dispatcher, which resolves the caller's device to a person (the same
+resolution as `identity.self`) and injects it into your handler options:
+
+```ts
+opts.chatUser; // { person: "alice", deviceId: "..." } — set only by plugins.chatUi.request
+```
+
+Your gateway handler **must** scope every read and write to `opts.chatUser.person` and reject
+when it is absent (for example when a gateway admin calls the method directly):
+
+```ts
+// Node side (the plugin runtime module)
+export default function register(api) {
+  api.registerGatewayMethod("memory-extension.notes.list", async (opts) => {
+    const person = opts.chatUser?.person;
+    if (!person) {
+      opts.respond(false, undefined, {
+        ok: false,
+        error: { code: "forbidden", message: "chat UI requires a resolved person" },
+      });
+      return;
+    }
+    opts.respond(true, { notes: listNotesFor(person) });
+  });
+}
+```
+
+If the signed-in device has no linked identity, the dispatcher answers
+`UNAVAILABLE` with `details.code: "identity_unlinked"` before your handler runs — the browser
+side sees a rejected `request`, not your data. Scoping data to `chatUser.person` is your
+responsibility: the gateway injects identity, it does not sandbox your Node side.
+
+### The optional `scope` (ADR 2661)
+
+A v2 app may name one concrete assistant session per call: `host.request(method, params, { scope })` sends `plugins.chatUi.request` a `scope` of exactly the `{agentId, sessionKey}` pair. The dispatcher validates the shape (`INVALID_REQUEST` otherwise)
+and rules the caller's person against that session with `connectionMaySeeSession` (ADR 2243):
+another person's session answers `NOT_FOUND` — a no-existence-oracle refusal, before your
+handler runs. A passing scope arrives in your handler options beside `chatUser`:
+
+```ts
+opts.scope; // { agentId: "main", sessionKey: "..." } | undefined — set only when the call carried one
+```
+
+Without `scope`, nothing changes: the request resolves the caller's linked person exactly as
+apiVersion 1 always did. The scope never replaces `chatUser` — keep scoping reads to the
+person, and use `scope.sessionKey` only for the per-assistant slice of your data.
+
+## Apps: `apiVersion: 2` (ADR 2661)
+
+`defineChatUiPluginV2` registers an **app** with panel and optional full-page views, a fixed
+icon, and the scopes it understands. The v1 contract above is unchanged — not overloaded, not
+retyped — and `registerPanel` keeps working forever as the v1 path; `apiVersion` is the
+opt-in: a plugin module that declares `apiVersion: 2` gets the v2 host, everything else stays
+on apiVersion 1. App ids and panel ids share the plugin's one id namespace — both project to
+the same registry key (`pluginId/id`) — so registering a panel with an id an app already
+claims, or the reverse, is refused.
+
+```js
+import { defineChatUiPluginV2 } from "wednesdayai/plugin-sdk/chat-ui";
+
+export default defineChatUiPluginV2({
+  id: "acme-apps", // must equal the plugin manifest id, as in v1
+  apiVersion: 2,
+  activate(host) {
+    return host.ui.registerApp({
+      id: "notes", // panel id rules apply (lowercase, 1-48 label)
+      label: "Acme notes",
+      icon: "notes", // fixed set; omit for the generic "puzzle" glyph
+      scopes: ["assistant", "all"], // which scopes the app understands
+      panel(el, ctx) {
+        /* imperative DOM in el, like a v1 mount */
+      },
+      full(el, ctx) {
+        /* optional full-page view */
+      },
+    });
+  },
+});
+```
+
+- `ctx` is `{host, signal, scope, onScopeChange, openFull, close}`. `scope` is the app view's
+  scope — `{kind: "assistant", agentId, sessionKey}` or `{kind: "all"}`; `onScopeChange(cb)`
+  subscribes to shell scope changes and returns the unsubscribe disposer. The registry never
+  hands a view a scope outside its declared `scopes`: an app that declares only `["all"]` is
+  mounted with `{kind: "all"}` no matter what the shell's active scope is, and an app that
+  declares only `["assistant"]` is never mounted person-wide — a mount or scope switch
+  carrying `{kind: "all"}` is refused or dropped, and the view keeps its last supported
+  scope. A plugin that wants person-wide rendering must declare `all`.
+- A scope names a concrete session only when the app decides a call needs one:
+  `host.request(m, p, {scope: {agentId, sessionKey}})`. The SDK never auto-injects `ctx.scope`
+  — only the app knows whether a method is person-wide or per-assistant. The gateway
+  person-gates every scoped call (see the `scope` section above).
+- Both views receive an `AbortSignal`; the imperative mount/dispose lifecycle is the v1 one.
+  `full` is optional: without it the app is panel-only.
+- v1 panels keep appearing as apps: a `registerPanel` claimant surfaces in the app registry
+  under `${pluginId}/${panel.id}` with `legacySlot` set, so the deployed inbox Calendar panel
+  (slot `calendar`) keeps its exclusive slot and its entry in the sidebar's Apps list.
+
+### Scope semantics
+
+A v2 shell mounts an app with the scope of the conversation it is opened from
+(`{kind: "assistant", agentId, sessionKey}`) or person-wide (`{kind: "all"}`). An app that does
+not declare `"assistant"` is always mounted person-wide, even from a scoped conversation — the
+registry coerces, plugins never guess. `ctx.onScopeChange(cb)` notifies a mounted app when its
+scope changes; re-render in place, do not remount. The scope is an opaque wire pair — never
+parse `sessionKey` for identity (ADR 0081); gate assumptions stay server-side. The built-in
+Inbox and Orca apps are person-wide (`scopes: ["all"]`); Canvas accepts both and keys its
+surface reads by `scope.sessionKey` when mounted assistant-scoped.
+
+## The shared panel kit (ADR 3057)
+
+The web client adopts one stylesheet into the shadow root of every panel and app after `mount`
+returns. It is built on the brand tokens, so a view that uses its `wai-*` classes follows the
+live theme (dark, light, high contrast) and looks like the rest of the client, with no CSS of
+its own. Plain-DOM and framework views use it the same way. The sheet is added after your own
+`<style>` elements, so to override a kit rule, use a more specific selector.
+
+| Class                                                                                                 | Use                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `wai-app`                                                                                             | Root of the view: column layout, padding, body font. Turns on `border-box` sizing inside.                           |
+| `wai-head`, `wai-title`                                                                               | The header row and its title.                                                                                       |
+| `wai-section`, `wai-label`                                                                            | A titled group; `wai-label` is the small uppercase heading (also as a `<button>` for a collapsible group).          |
+| `wai-card`, `wai-row`, `wai-row-main`, `wai-row-title`, `wai-row-meta`, `wai-row-end`                 | Grouped list rows: a card holds rows with dividers; `button.wai-row` or `button.wai-row-main` makes a row tappable. |
+| `wai-btn` + `wai-primary`, `wai-danger`, `wai-ghost`, `wai-pill`, `wai-icon`                          | Buttons (also on `<a>`).                                                                                            |
+| `wai-chips`, `wai-chip[aria-pressed]`                                                                 | Filter chips.                                                                                                       |
+| `wai-tag` + `wai-accent`, `wai-warn`, `wai-danger`, `wai-ok`; `wai-dot`                               | Small status tags and dots.                                                                                         |
+| `wai-avatar`                                                                                          | Round initials avatar.                                                                                              |
+| `wai-tabs`, `wai-tab`                                                                                 | Segmented tabs.                                                                                                     |
+| `wai-field`, `wai-input`, `wai-kv`                                                                    | Labelled fields, inputs and textareas, and key/value rows.                                                          |
+| `wai-check[aria-checked]`, `wai-switch`                                                               | Round tick and toggle.                                                                                              |
+| `wai-bar`, `wai-dock`                                                                                 | An input-plus-button bar, and a bar docked to the bottom.                                                           |
+| `dialog.wai-sheet`, `wai-sheet-title`                                                                 | A bottom sheet (`showModal()`), centred on wide screens.                                                            |
+| `wai-muted`, `wai-text`, `wai-struck`, `wai-empty`, `wai-error`, `wai-stack`, `wai-actions`, `wai-sr` | Text, states, layout helpers and screen-reader-only text.                                                           |
+
+The class names are a public contract: a renamed class keeps its old name as a deprecated alias
+for at least one release. A view rendered by an older client without the kit still works, but
+it has no kit styles.
+
+## Same-origin only
+
+Chat plugin modules load only when the web client is **served by the gateway** (the gateway's
+web client hosting, or a reverse proxy in front of it). The client authenticates to the gateway
+over its WebSocket connection and `import()` cannot attach that authentication, so asset
+requests are unauthenticated but confined to allowlisted plugins' UI directories and carry
+`Cross-Origin-Resource-Policy: same-origin`. When the gateway origin differs from
+`window.location.origin`, the client does not import anything and reports the feature as
+cross-origin. Support for cross-origin plugin UI is tracked separately (#1310).
+
+## Keeping the entry small
+
+The entry module is fetched after the client connects, before first use of a slot. Keep it
+small: register panels and lazy-load heavy code (framework runtimes, charts) inside `mount`.
+
+## Updating a plugin
+
+The browser caches loaded plugin modules. After you change or redeploy a plugin's UI, **reload
+the browser tab**; there is no live hot-reload. Changing the allowlist takes effect when the
+gateway applies the new config, plus a tab reload. The client also **resets and re-activates**
+every chat module whenever the gateway connection drops and reconnects, so never rely on module
+state kept across activations.
+
+## Troubleshooting
+
+**Your panel is not in the Apps list.** No plugin registered it: the gateway does not advertise
+`plugins.chatUi.list` (older gateway), the plugin is not allowlisted under
+`gateway.webClient.pluginUi.allow`, or the plugin's activation failed.
+
+**`request` rejects with `identity_unlinked`.** The signed-in device has no linked person. Link
+the device identity (the same identity flow the client uses for `identity.self`), then retry.
+
+**Nothing loads and the client says the gateway is cross-origin.** The web client is served from
+a different origin than the gateway. Serve the client from the gateway origin (or a reverse
+proxy in front of it).
+
+**The panel shows "This extension failed to load."** The module import failed, the default
+export is missing or its `id` does not match the manifest id, activation threw or timed out, or
+`mount` threw. Check the manifest `chatUi.entry` path, the allowlist, and that the built module
+default-exports `defineChatUiPlugin({ id: "<manifest-id>", ... })`.
+
+**Assets answer 404.** The plugin is not in `gateway.webClient.pluginUi.allow` (default none), or
+the request is outside the plugin's declared UI directory (`node_modules`, dot-prefixed segments
+and paths resolving outside the plugin root are refused).
