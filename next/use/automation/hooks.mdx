@@ -412,6 +412,7 @@ Hook names are validated at registration: an `api.on` name that core does not di
 | `context.prune`            | During context pruning                                                                                                          | `ContextLifecycleContext`                            | `{ messages?, dropped?, contribution?, compactionHandled?, freezeToolResults? }` or void                  |
 | `session_start`            | A session begins (new or resumed)                                                                                               | `PluginHookSessionContext`                           | void                                                                                                      |
 | `session_end`              | A session ends                                                                                                                  | `PluginHookSessionContext`                           | void                                                                                                      |
+| `session_idle`             | A core-assembled chat reaches its idle boundary (it stays open)                                                                 | `PluginHookSessionContext`                           | void                                                                                                      |
 | `subagent_spawning`        | A sub-agent is about to be spawned                                                                                              | `PluginHookSubagentContext`                          | `{ status: "ok" \| "error", ... }` or void                                                                |
 | `subagent_delivery_target` | Before a spawned sub-agent's reply delivery target is resolved                                                                  | `PluginHookSubagentContext`                          | `{ origin? }` or void                                                                                     |
 | `subagent_spawned`         | A sub-agent was successfully spawned                                                                                            | `PluginHookSubagentContext`                          | void                                                                                                      |
@@ -420,6 +421,12 @@ Hook names are validated at registration: an `api.on` name that core does not di
 | `gateway_stop`             | Gateway is stopping                                                                                                             | `PluginHookGatewayContext`                           | void                                                                                                      |
 | `agent_idle`               | The core idle monitor sees an agent cross the idle threshold or a schedule window open (`tasks.idle` / `tasks.schedule` config) | `PluginHookAgentContext`                             | void                                                                                                      |
 | `task_outcome`             | A task run or sub-agent run reaches a terminal outcome                                                                          | `PluginHookAgentContext`                             | void                                                                                                      |
+
+`session_idle` carries `{ sessionId, sessionKey?, boundaryId, firedAt, lastSeq? }`. It fires
+once per [idle boundary](/next/build/concepts/compaction#work-at-the-idle-boundary) of a chat on core
+context assembly; `boundaryId` (the transcript entry's id) is a stable key for idempotent work,
+and `lastSeq` is the newest transcript seq the boundary covers. The session is not ended: the
+next quiet period fires it again with a new boundary.
 
 `agent_idle` carries `{ agentId, idleSinceMs, idleForMs, trigger: "idle" | "schedule" }`.
 `task_outcome` carries
@@ -550,9 +557,9 @@ Important boundaries:
   `session.identityLinks`; see [Workspace Lanes](/next/build/concepts/workspace-lanes). After ADR 0104 a
   linked device's `senderName` is that person, and the client's display name is a Sender-block
   `client` field, never a person name.
-- `session_start` and `session_end` contexts carry `runtimeIdentity` when the
-  session has real identity: the ending session's stored `actor` (channel,
-  account, peer kind/id, canonical identity) on `session_end`, and the session's
+- `session_start`, `session_end` and `session_idle` contexts carry `runtimeIdentity` when the
+  session has real identity: the session's stored `actor` (channel,
+  account, peer kind/id, canonical identity) on `session_end` and `session_idle`, and the session's
   actor at creation on `session_start`. `runtimeIdentity.isMainSession` is true
   only for the agent's main session key. `runtimeIdentity.sessionKind`
   classifies the session as `"user"` (a normal conversation session, including
