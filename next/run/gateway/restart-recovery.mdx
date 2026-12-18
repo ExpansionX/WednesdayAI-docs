@@ -34,14 +34,65 @@ A blocked item clears on its own once the subsystem that owns its source finaliz
 
 ## Probes
 
-| Probe                      | While recovering                                                                                                      | When ready                                                                       |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `/healthz` (and `/health`) | `200` `{ ok: true, status: "live" }`                                                                                  | same                                                                             |
-| `/readyz` (and `/ready`)   | `503` with a recovery snapshot, or `{ recovery: null, reasonCodes: ["recovery_pending"] }` if no runtime is installed | `200`; body includes `recovery.ready`, `recovery.degraded`, counts, reason codes |
+| Probe                    | While recovering                                                                                                      | When ready                                                                       |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `/health`                | `200` `{ ok: true, status: "live" }`                                                                                  | same                                                                             |
+| `/healthz`               | `503`; deploy body (below) with `ok: false`                                                                           | `200`; deploy body with `ok: true` (also when `degraded`)                        |
+| `/readyz` (and `/ready`) | `503` with a recovery snapshot, or `{ recovery: null, reasonCodes: ["recovery_pending"] }` if no runtime is installed | `200`; body includes `recovery.ready`, `recovery.degraded`, counts, reason codes |
 
-Probes are unauthenticated. `Cache-Control: no-store`. Only `GET` and `HEAD` are allowed (`405` otherwise). Dockerfile HEALTHCHECK uses `/healthz`.
+Probes are unauthenticated. `Cache-Control: no-store`. Only `GET` and `HEAD` are allowed (`405` otherwise). Dockerfile HEALTHCHECK uses `/health`. Liveness probes belong on `/health`: `/healthz` answers `503` while recovery runs.
 
 Chat `send` / `chat.send` / `agent` RPCs reject with `RECOVERY_NOT_READY` (`recovery_pending`) until admission opens.
+
+## Deploy health and drain
+
+`GET /healthz` tells a deploy tool (TheFactory) which build is running and whether a restart would cut work:
+
+```bash
+curl -s http://127.0.0.1:18789/healthz
+```
+
+```json
+{
+  "ok": true,
+  "status": "live",
+  "sha": "9f32074a6aaabbb08b8dc59fe07aa479caaf9ff8",
+  "dirty": false,
+  "startedAt": "2026-12-18T01:02:03.456Z",
+  "busy": 0,
+  "draining": false,
+  "held": 0,
+  "components": { "context-engine": "3c1d…" }
+}
+```
+
+| Field        | Meaning                                                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`         | Restart recovery is ready (degraded counts as ready). HTTP `200` when true, `503` otherwise.                                                                          |
+| `sha`        | Commit in `dist/build-info.json`, read when the process started serving, so installing new files does not change it. `null` when there is no build-info.              |
+| `dirty`      | The build had uncommitted tracked changes. `false` when unknown.                                                                                                      |
+| `startedAt`  | Process start (RFC 3339). It changes on every process restart.                                                                                                        |
+| `busy`       | Work a restart would cut: running agent runs, replies being delivered, queued lane tasks and follow-ups, running cron work, ACP turns. Held messages are not counted. |
+| `draining`   | A deploy drain is active.                                                                                                                                             |
+| `held`       | New inbound messages waiting for undrain.                                                                                                                             |
+| `components` | `{ pluginId: commit }` for each loaded plugin whose own `dist/build-info.json` has a commit. Omitted when there are none. Bundled plugins ship with core's `sha`.     |
+
+`POST /drain` with `Content-Type: application/json` and `{"reason": "...", "deadlineSeconds": 600}` holds new inbound channel and chat messages (they are queued, not dropped) while in-flight turns finish. `POST /undrain` releases held messages in arrival order. Both answer the `/healthz` body with `200`.
+
+```bash
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"reason":"deploy 9f32074","deadlineSeconds":600}' http://127.0.0.1:18789/drain
+curl -s -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:18789/undrain
+```
+
+- `deadlineSeconds` defaults to 600 and is capped at 3600. A drain nobody undoes ends by itself `deadlineSeconds + 900` seconds after the last `/drain` call, and the held messages run.
+- A repeat `/drain` replaces the reason and restarts the expiry. `/undrain` when not draining changes nothing.
+- Stopping or restarting the gateway fails held messages the same way as a message that arrives during a restart. A new process always starts undrained.
+- Drain does not hold cron, heartbeat, hooks or the HTTP APIs.
+- Only strict loopback requests are accepted: a loopback peer address, a loopback `Host`, no `Origin` and no forwarding headers (`X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Host`, `Forwarded`, `Via`). Anything else gets `403`. Do not publish `/drain` or `/undrain` through a reverse proxy that strips forwarding headers.
+- Errors: `400` bad JSON or fields, `405` not `POST`, `413` body over 4 KiB, `415` not JSON.
+
+In a split deployment the probe-only listener of a process without the `gateway` role serves the same endpoints.
 
 ## Restart window
 
