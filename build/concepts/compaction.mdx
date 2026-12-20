@@ -257,6 +257,53 @@ plugin can still shape the transcript; an assembly that misses the deadline neve
 its plan for later turns. `/context detail` shows `History assembly: core (…)` or
 `History assembly: legacy (<reason>)` for runs where core assembly was requested.
 
+### Idle condensation
+
+With live context assembly on, a session that goes quiet is condensed while you are away, so
+the first turn after a long break does not resend the whole fresh tail. When the session has
+been idle for `agents.defaults.compaction.idle.afterMinutes`, core:
+
+1. Records an idle boundary in the session log (an `openclaw.idle-boundary` entry with the
+   fire time and the newest message seq).
+2. Summarizes everything above the newest `idle.keepRecentMessages` messages, including
+   turns inside the fresh tail. While the provider's prompt cache from your last turn is
+   still warm, the session's own model writes the summaries: core resends that last request
+   (same system prompt, tools and settings) with the reply and a summarize instruction
+   appended, so the provider reads the whole conversation from cache. Otherwise, or if that
+   fails, the summarizer (the same model chain as the per-turn trigger) writes them. The
+   summaries are held, not used yet.
+3. On your next message, if the provider's prompt cache has expired (or its lifetime is
+   unknown), the held summaries are published first and that turn is sent on the condensed
+   history. If the cache is still warm, they are dropped and the turn sends the full history,
+   so a warm cache is never broken.
+
+A message that arrives while the summaries are being made cancels them. If an
+[idle automation](/use/automation/cron-jobs#idle-automations) is due in the same chat, it runs first
+and condensation waits for the next quiet period. Sessions whose last
+request was under `idle.minPromptTokens` (default 50,000) skip step 2 and 3 but still get
+the idle boundary. Runs that failed or did not use core assembly arm nothing.
+
+#### Work at the idle boundary
+
+The chat stays open after its idle boundary, so work that used to wait for the session to
+end runs there instead:
+
+- Plugins get the [`session_idle` hook](/use/automation/hooks#plugin-hooks) with the boundary's id,
+  fire time and newest seq, plus the person the chat belongs to. A chat that goes quiet again
+  later fires it again with a new boundary.
+- Session-end claims (end-of-session consumers such as memory capture) treat a chat as ended
+  from its idle boundary until its next activity. When the person comes back, the turns after
+  the boundary are claimed at the next boundary.
+- The boundary is stamped on the session entry (`idleBoundary`) without changing its last
+  activity time.
+
+Only core-assembled chats get an idle boundary. Other chats still run that work only at
+`/new`, `/reset` or a configured reset, and the "New session" divider in the chat history
+still shows only there. `idle.enabled: false` turns the boundary off along with condensation. Held summaries live in the gateway's memory, so a
+restart drops them; nothing is lost, the raw turns stay in the log. The cache lifetime is
+known for direct Anthropic models (5 minutes, or 60 with `cacheRetention: "long"`) and for
+Bedrock models with an explicit `cacheRetention`; anything else counts as expired.
+
 ## Context window source
 
 Context window is model-specific. WednesdayAI uses the model definition from the configured provider catalog to determine limits.

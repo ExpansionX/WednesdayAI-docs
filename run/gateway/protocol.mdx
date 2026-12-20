@@ -116,9 +116,18 @@ param-level feature flags a client must detect before sending (for example
 `capabilities`, so its absence means the feature is unavailable.
 
 `capabilities` also carries the web-client layout the operator chose with
-`gateway.webClient.shell`: `"web.shell.v2"` when it is `"v2"`, and `"web.shell.classic.locked"`
-when it is `"force-classic"`; neither is sent for `"classic"` or when it is unset. The web client
-picks its layout from them at every hello.
+`gateway.webClient.shell`: `"web.shell.v2"` when it is `"v2"`, `"web.shell.classic.locked"`
+when it is `"force-classic"`, and `"web.shell.v2.locked"` when it is `"force-v2"`; none is sent
+for `"classic"` or when it is unset. The web client picks its layout from them at every hello.
+
+It also carries `gateway.webClient.chatControls`: `"web.chat.model.locked"`,
+`"web.chat.thinking.locked"` and `"web.chat.reasoning.locked"` for each lock that is on,
+`"web.chat.toolCalls.<mode>"` for a fixed tool-call display, and `"web.chat.showThinking.on"` or
+`"web.chat.showThinking.off"` for a fixed Show thinking. The web client hides those controls. The
+gateway enforces the locks itself: a narrow (web-client user) connection's `sessions.patch` that
+sets `model`, `thinkingLevel` or `reasoningLevel` while it is locked fails with
+`INVALID_REQUEST` (`"<field> is set by your administrator"`), and that user's `/model`, `/think`
+and `/reasoning` directives are ignored.
 
 ### Protocol admission (role floors)
 
@@ -1183,8 +1192,8 @@ is authorized (see [Narrow scope method allowlist](#narrow-scope-method-allowlis
   `__openclaw.sourcePlugin: <pluginId>`, the plugin that posted it. The web client renders it as the
   **From \<app\>** label on the row. Other rows omit `sourcePlugin`.
 - Every row also carries `__openclaw.trigger` when its stored `triggerSource` is set - the system
-  origin of the turn that wrote it: `user`, `heartbeat`, `cron`, `subagent`, `acp`, `resume` or
-  `plugin`. Rows written
+  origin of the turn that wrote it: `user`, `heartbeat`, `cron`, `subagent`, `acp`, `resume`,
+  `opener` or `plugin`. Rows written
   before the field existed (a null `trigger_source` column) omit the key. The internal
   `__openclaw.ingress` carrier stays stripped (above), so this projection is the only provenance a
   client sees: a client can hide system-origin exchanges (heartbeat/cron prompts and their replies)
@@ -1446,6 +1455,15 @@ field instead.
 `dmScope` it returns the per-pair shape (`agent:<id>:direct:<person|device:…>`), never the
 system `agent:<id>:main` bucket, which stays reserved for heartbeat, cron and a2a turns
 (#2824). The key stays opaque (ADR 0081): clients never parse it.
+
+`sessions.direct` also takes `open: true` when a client is opening that chat for the person (ADR
+3246). If the agent has `opensFirstChat`, the chat has no messages yet, and the person's workspace
+(or workspace lane) still has `BOOTSTRAP.md`, the gateway starts one hidden kickoff turn so the
+agent speaks first, and the reply adds `opening: true`. A second `open` while that turn runs also
+answers `opening: true` and starts nothing. The kickoff input is stored with trigger `opener`
+(hidden like `resume`); the agent's reply is a normal row. `open` needs what `chat.send` needs: a
+read-only connection still gets the key, and no turn. Clients detect support from
+`hello-ok.features.capabilities` containing `"sessions.direct.open"`.
 
 For example, these are complete RPC `params` objects; they require no imports:
 
@@ -2582,6 +2600,23 @@ its own — and traffic rides the app's sockets, tagged with `accessoryId` on th
   request, because a compromised app can omit the tag anyway. For audit and approval display, a
   run started by a tagged `chat.send` carries `accessoryId` and `kind` in its `chat` events'
   `origin` (next to `deviceId`/`clientId`).
+
+## APNs registration (push.apns.register / push.apns.unregister)
+
+A phone registers for alerts with `node.event` `push.apns.register` (`{token, topic, environment,
+alertPreview?, watchAnswers?, routing?}` in `payloadJSON`). The registration is stored per node and
+replaced by the next register.
+
+`node.event` `push.apns.unregister` (empty payload) drops the node's registration: the gateway
+sends that device no alerts until it registers again. The device's session follows are kept.
+WednesdayAI Glass sends it when the person switches to another gateway, and registers again on
+switching back. A gateway that predates the event ignores it and keeps alerting.
+
+Dropping the registration also drops the gateway's APNs background wake for that node, so a
+node invoke while the phone is away returns `NOT_CONNECTED` instead of waking it: an inactive
+gateway doesn't reach the phone. An alert batch that picked its recipients just before the
+unregister can still deliver once. The event is fire-and-forget like every `node.event`: the
+gateway logs a failed write and the phone gets no error.
 
 ## Alert mutes (push.mute.get / push.mute.set)
 

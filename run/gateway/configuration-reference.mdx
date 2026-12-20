@@ -786,6 +786,16 @@ Disables automatic creation of workspace bootstrap files (`AGENTS.md`, `SOUL.md`
 }
 ```
 
+### `agents.defaults.opensFirstChat`
+
+Default for `agents.list[].opensFirstChat`: agents speak first in a new web or Glass chat while the person's `BOOTSTRAP.md` is pending. Default: `false`.
+
+```json5
+{
+  agents: { list: [{ id: "pebble", opensFirstChat: true }] },
+}
+```
+
 ### `agents.defaults.bootstrapMaxChars`
 
 Max characters per workspace bootstrap file before truncation. Default: `20000`.
@@ -857,11 +867,11 @@ Controls the system prompt shape for all agents. Per-agent overrides go in `agen
 
 **`preset`** choices:
 
-| Preset    | Effect                                                                                     |
-| --------- | ------------------------------------------------------------------------------------------ |
-| `default` | Full legacy prompt shape.                                                                  |
-| `lean`    | Compact tool/skill listings, reduced documentation, manifest-mode for large context files. |
-| `minimal` | Essentials only: identity, tooling (names), safety, workspace, sandbox, time, runtime.     |
+| Preset    | Effect                                                                                                   |
+| --------- | -------------------------------------------------------------------------------------------------------- |
+| `default` | Full prompt shape. Tooling holds usage policy only (no tool list).                                       |
+| `lean`    | No tooling section, compact skill listing, reduced documentation, manifest-mode for large context files. |
+| `minimal` | Essentials only: identity, safety, workspace, sandbox, time, runtime (no tooling section).               |
 
 **`cache.boundary`**: `auto` (default) places the cache boundary between stable and volatile sections for provider prompt caching. `off` renders one continuous prompt.
 
@@ -1173,6 +1183,12 @@ Periodic heartbeat runs.
         summaryDag: {
           model: "bifrost/local", // preferred summary-tree summarizer; falls back to the session model, then the stored model (backfill only)
         },
+        idle: {
+          enabled: true,
+          afterMinutes: 4, // default: the prompt-cache lifetime minus 1 min (30 when unknown)
+          minPromptTokens: 50000,
+          keepRecentMessages: 8,
+        },
       },
     },
   },
@@ -1205,6 +1221,12 @@ Periodic heartbeat runs.
   - `leafTargetMaxTokens` (default `600`): maximum leaf summary target tokens; must be at least `leafTargetMinTokens` (the default `80` when that is unset).
   - `adviseDeadlineMs` (default `250`): deadline in milliseconds for context advisor calls.
   - `assembly` (default `"off"`): live context assembly. `"core"` sends each turn's history from the summary DAG (summaries in place of older turns, the protected fresh tail, context advisor ops applied) instead of the session transcript. Override per agent with `agents.list[].summaryDag.assembly`, and per session with `sessions.patch` `contextAssembly` (`"off"`, `"core"`, or `null` to clear; admin scope; only `sessions.patch` changes it, so turn writes never undo it). A turn cuts over only while no plugin claims the session's compaction or message-render stage; needs the sqlite or postgres session backend. See [Live context assembly](/build/concepts/compaction#live-context-assembly).
+
+- `idle`: idle condensation for sessions on live context assembly (`summaryDag.assembly: "core"`). When a session goes quiet, its older messages are summarized while you are away, and the next turn sends the summaries in their place if the provider's prompt cache has expired by then. See [Idle condensation](/build/concepts/compaction#idle-condensation).
+  - `enabled` (default `true`).
+  - `afterMinutes`: minutes of quiet before the summaries are made. Default: the prompt-cache lifetime minus one minute (4 for Anthropic's 5-minute cache, 59 for the 1-hour cache), or 30 when the provider's cache lifetime is unknown. A value past the cache lifetime is allowed and logs a warning once per agent and model.
+  - `minPromptTokens` (default `50000`): sessions whose last request was smaller are left alone.
+  - `keepRecentMessages` (default `8`, minimum 2): newest messages that stay raw. Never more than `summaryDag.freshTailMessages`; the latest user turn always stays raw.
 
 ### `agents.defaults.contextPruning`
 
@@ -1523,6 +1545,7 @@ scripts/sandbox-browser-setup.sh   # optional browser image
 - `default`: when multiple are set, first wins (warning logged). If none set, first list entry is default.
 - `description`: one-line summary of what the agent is for (max 500 characters). Team leads see it in their `## Team` prompt section, `agents_list` returns it, and the Control UI shows it.
 - `userFacing`: whether people can reach the agent directly (default `true`). Set `false` for internal specialists. Config validation rejects an internal agent as the default agent, a `bindings[]` target, or a `broadcast` target, and rejects any internal agent when `session.scope` is `"global"` (all agents share one session there). User clients (web client) do not see it or its sessions and runs in `agents.list`, `sessions.direct`, `sessions.list`, or `sessions.runs.list`, do not receive events for its sessions, get it omitted from `health` and `status` agent summaries, and any user-client request that names it, one of its sessions, or one of its runs (`chat.send`, `chat.history`, `sessions.create`, `sessions.steer`, `sessions.runs.get`, `sessions.resolve`, ...) fails with the same error as an unknown agent. `sessions_spawn` with `thread: true`, `/subagents spawn`, `/tell`, `/steer`, `/focus`, and `/acp` cannot target it, `/acp sessions` hides it, and an existing channel thread binding to one of its sessions stops routing once the flag is set. Other agents, cron, hooks, and operator clients keep full access.
+- `opensFirstChat`: the agent speaks first in a new chat (default `false`, inherits `agents.defaults.opensFirstChat`). When a person opens an empty chat with it in the web client or Glass, and their workspace (or workspace lane) still has `BOOTSTRAP.md`, the gateway runs one hidden kickoff turn: the agent greets them and starts its onboarding, with no message shown as theirs. Chats that already have messages, channel chats, and agents whose `BOOTSTRAP.md` is gone are unaffected. Write `BOOTSTRAP.md` as instructions for the agent's first conversation (ADR 3246).
 - `inheritRequesterIdentity`: when another agent invokes this agent (`sessions_spawn`, `sessions_send`), accept the requesting person's canonical identity, validated against `session.identityLinks`, so identity-scoped workspace lanes, memory, and plugins resolve for that person (default `true`). Set `false` to run delegated turns on this agent without a person identity. This also applies to sub-agent completion announces delivered to this agent, so do not turn it off on a lead that relies on identity-scoped workspace lanes.
 - `workspaceLanes`: optional per-agent workspace lanes for personas that may serve multiple users. See [Workspace Lanes](/build/concepts/workspace-lanes).
 - `model`: string form overrides `primary` only; object form `{ primary, fallbacks }` overrides both (`[]` disables global fallbacks). Cron jobs that only override `primary` still inherit default fallbacks unless you set `fallbacks: []`.
@@ -2134,7 +2157,7 @@ neither `messages.tts` nor the `talk.provider`/`talk.providers.<id>` TTS setting
 | `sttProvider`         | `"elevenlabs"`         | Streaming speech-to-text provider id; must match a row in `talk.catalog`'s `streamingTranscription` section.                                                                                                                              |
 | `sttModel`            | `"scribe_v2_realtime"` | STT model id, passed through to the provider.                                                                                                                                                                                             |
 | `endOfTurnSilenceMs`  | `500`                  | Silence window used to estimate end-of-turn when the provider reports no `speechEndedAt` timestamp.                                                                                                                                       |
-| `recallDeadlineMs`    | `250`                  | Deadline a voice turn's `context.collect` memory-recall hook races against. Typed chat turns never use this deadline.                                                                                                                     |
+| `recallDeadlineMs`    | `250`                  | Time a voice turn's `context.collect` memory-recall hook gets, from when recall starts, before the turn goes on without it. Typed chat turns never use this deadline.                                                                     |
 | `fillersEnabled`      | `false`                | Plays `fillerPhrases` and `ackPhrases` while the assistant prepares its reply. Off by default: on speakers the mic can hear the filler. The phrase lists keep their defaults.                                                             |
 | `fillerAfterMs`       | `1200`                 | Delay after end-of-turn before the cached filler phrase plays, if no assistant speech has started.                                                                                                                                        |
 | `falseInterruptionMs` | `700`                  | Window a qualifying STT word has, after a client-reported barge-in, to confirm the interruption before it resumes.                                                                                                                        |
@@ -2598,6 +2621,11 @@ WednesdayAI uses the pi-coding-agent model catalog. Add custom providers via `mo
   `litellm`, and any custom provider whose `baseUrl` host differs from its vendor default),
   `false` for direct vendor APIs; set it explicitly to `true` or `false` to override in either
   direction. See [Cost attribution headers](#cost-attribution-headers) below.
+- `models.providers.*.promptCacheKey`: send `prompt_cache_key` on OpenAI-style requests to this
+  provider. The key is a hash of the agent and model, never of a person or a chat. Hosts that
+  route by it (Together, OpenAI) send a repeated prompt prefix back to the replica that holds
+  it in cache. Default: on for the direct OpenAI providers only. Set `true` for a proxy such as
+  Bifrost whose upstream supports it; the proxy must forward the field.
 - `models.providers.*.models`: explicit provider model catalog entries.
 - `models.providers.*.models.*.compat.supportsDeveloperRole`: optional compatibility hint. For `api: "openai-completions"` with a non-empty non-native `baseUrl` (host not `api.openai.com`), WednesdayAI forces this to `false` at runtime. Empty/omitted `baseUrl` keeps default OpenAI behavior.
 - `models.bedrockDiscovery`: Bedrock auto-discovery settings root.
@@ -2871,7 +2899,7 @@ See [Local Models](/run/gateway/local-models). TL;DR: run MiniMax M2.5 via LM St
 ```json5
 {
   skills: {
-    allowBundled: ["gemini", "peekaboo"],
+    allowBundled: ["github", "weather"],
     load: {
       extraDirs: ["~/Projects/agent-scripts/skills"],
     },
@@ -3191,7 +3219,14 @@ See [Network egress policy](/run/gateway/security/network-egress-policy) for the
 - `webClient.imageOrigins`: exact `https://host[:port]` origins that remote markdown images may load from in the gateway-served web client, extended into its CSP `img-src`. Default empty: remote images render as links and never auto-load, so agent output cannot turn them into a tracking or exfiltration channel. Each entry must be an exact https origin with no path, query or fragment. See [Web client hosting](/run/web/user-client).
 - `webClient.accountLinking`: lets a linked web-client user link their own chat accounts with `/link` codes (web client Account menu → Linked accounts → `identity.link.claim`). Default `true`. Set `false` to keep all linking operator-only: `/link` and the claim RPC both answer `Account linking is turned off on this gateway.` Operator commands (`identity add/link/unlink`, `devices link`, `pairing approve`) are unaffected. See [Identities](/run/gateway/identity).
 - `webClient.pluginUi.allow`: plugin ids whose chat UI browser module (manifest `chatUi.entry`) the web client may load. Default **none**: an unlisted plugin contributes no chat panels and its UI assets answer 404. Plugin chat UI calls are dispatched per user (`plugins.chatUi.request` injects the signed-in user's identity); allow only plugins you trust. Take effect when the gateway applies the config, plus a web client reload. See the developer guide [Chat UI plugins](/build/plugins/chat-ui).
-- `webClient.shell`: which web-client layout this gateway offers, sent to the client in every hello. Default `"classic"` (also when unset): the current layout. `"v2"`: the new layout (Home, Chat, Apps and Me tabs along the bottom on phones, a side rail on wider screens) for every device whose user has not picked a layout; a user who picked one keeps it. `"force-classic"`: the rollback - every device gets the classic layout whatever its user picked or the address says, and the layout switches are hidden. A change reaches open pages at their next reconnect, where the layout switches in place and keeps any unsent message. Users can also open the client with `?shell=v2` or `?shell=classic` for one visit. See [Using the web client](/use/web-client#the-new-layout-preview).
+- `webClient.shell`: which web-client layout this gateway offers, sent to the client in every hello. Default `"classic"` (also when unset): the current layout. `"v2"`: the new layout (Home, Chat, Apps and Me tabs along the bottom on phones, a side rail on wider screens) for every device whose user has not picked a layout; a user who picked one keeps it. `"force-classic"`: the rollback - every device gets the classic layout whatever its user picked or the address says, and the layout switches are hidden. `"force-v2"`: every device gets the new layout whatever its user picked or the address says, and the classic layout option is hidden. A change reaches open pages at their next reconnect, where the layout switches in place and keeps any unsent message. Users can also open the client with `?shell=v2` or `?shell=classic` for one visit. See [Using the web client](/use/web-client#the-new-layout-preview).
+- `webClient.chatControls`: chat controls you fix for web-client users (the web client and the Glass app). Each lock hides the control, and the gateway refuses that change from web-client users, including typed `/model`, `/think` and `/reasoning`; the agent's own model, `thinkingDefault` and `reasoningDefault` apply. The Control UI and the CLI keep every control.
+  - `lockModel`: hide the model picker.
+  - `lockThinking`: hide the thinking level picker.
+  - `lockReasoning`: hide **Send reasoning**.
+  - `toolCalls`: `"hide"`, `"minimum"`, `"collapsed"` or `"full"`: fix how the chat shows tool calls and hide that choice.
+  - `showThinking`: `true` or `false`: fix **Show thinking** and hide that choice.
+    A lock applies from the next change; a value a user saved on a chat before you set the lock stays on that chat. The web client hides these controls and applies `toolCalls` and `showThinking` in the new layout only, so set `shell` to `"force-v2"` with them; the gateway enforces the three locks whatever the client.
 - `controlUiV2.enabled`: serve the control UI v2 operator console from this gateway, same-origin, at `controlUiV2.basePath`. Default `true`: the v2 console is the daily console and owns the gateway root. Set it to `false` to serve no operator console. The classic console was removed (ADR 1771), so `gateway.controlUi` is admission-only and `controlUiV2` is the only console mount. The console connects as the `openclaw-control-ui` client, so admission, scopes and auth modes are governed by `controlUi.allowedOrigins` and friends; there is no separate allowlist. A non-loopback bind with the console enabled still requires `controlUi.allowedOrigins` at startup. See [Control UI v2](/run/web/control-ui-v2).
 - `controlUiV2.basePath`: public path the console is mounted under. Default: the gateway root; the v2 console mounts at `/v2/control` instead when an enabled `webClient` explicitly claims `/` with its `basePath`, so a config that pinned the removed classic console to the root now serves v2 at the root. Must be a single-slash path: it must start with `/`, and a `//` prefix, backslashes, whitespace or control characters, `.` or `..` segments, and query or fragment characters are rejected when the config loads. It may not equal, contain, or be contained by another active SPA mount (`webClient.basePath`); a collision is rejected when the config loads, naming both keys. `gateway.*` changes need a gateway restart.
 - `controlUiV2.root`: directory holding the built console (`index.html` plus `assets/`). Optional: unset, the gateway serves the bundle packaged with this install (`dist/control-ui-v2`) and answers `503` naming `pnpm control:build:packaged` only when that is missing too. An explicit `root` always wins - including when it is broken, which answers `503` with that reason.
@@ -3371,7 +3406,7 @@ Auth: `Authorization: Bearer <token>` or `x-openclaw-token: <token>`.
 ```json5
 {
   canvasHost: {
-    root: "~/.openclaw/workspace/canvas",
+    root: "~/.openclaw/canvas",
     liveReload: true,
     // enabled: false, // or OPENCLAW_SKIP_CANVAS_HOST=1
   },
