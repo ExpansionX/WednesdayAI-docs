@@ -126,7 +126,8 @@ overflow as a turn error instead of retrying) and pi's internal auto-compaction 
 switched off through its settings.
 
 Before compaction, WednesdayAI can run a **silent memory flush** turn to store
-durable notes to disk. See [Memory](/build/concepts/memory) for details and config.
+durable notes to disk. It runs only with the built-in `memory-core` memory plugin. See
+[Memory](/build/concepts/memory) for details and config.
 
 The memory-flush size check reads a stored byte total and the latest usable token
 usage from SQL, rather than loading the transcript into the agent process. The first
@@ -227,6 +228,40 @@ DAG instead:
 - A context advisor plugin (`context.advise`) can steer the history (pin, evict, swap in,
   overlay, index); when it fails or is slow, the last validated plan replays.
 - The history is built once per run and stays byte-identical across the run's model calls.
+- The start of the history stays put between runs, so the provider's prompt cache can reuse it.
+  Older history beyond the fresh tail starts at a saved cut point. While everything after it
+  fits, new turns only add to the end. When it no longer fits, the cut moves forward once,
+  oldest first, until that part of the history is at 60% of its budget, then holds again. Turns
+  behind the cut are not deleted; they stay in the database.
+- Summaries roll in at set points, not one at a time. A new summary waits, unseen, while its raw
+  turns keep showing. When the history passes 75% of its budget, the oldest ready summaries
+  replace their raw turns in one step, until the history is at 40%. A stretch of turns with no
+  summary yet is never rolled over; if the history overflows first, the cut above trims it. When a
+  chat goes idle long enough for the prompt cache to expire and idle condensation runs, every
+  ready summary rolls in at once, since the cache is cold anyway.
+- Summaries follow the calendar: a summary never spans two days in your timezone
+  (`agents.defaults.userTimezone`, or the host's). On a chat that uses core assembly, earlier
+  transcripts are summarised in the background after each turn, oldest first, so they can roll in
+  too. The gateway runs one such backfill at a time and writes at most 32 summaries an hour.
+- On a chat that uses core assembly, older summaries group by the calendar too. Once a day is
+  over, its summaries merge into one day summary; once a week is over, its days merge into one
+  week summary (Monday to Sunday, cut at month ends); once a month is over, its weeks merge into
+  one month summary. So the history reads as months, then weeks, then the days of this week,
+  then the recent turns. Today, this week and this month stay open until they end. If the
+  summaries still don't fit, the usual count-based merging takes over.
+- On a chat that uses core assembly, the agent gets two read-only tools to look behind the
+  summaries. `history_search` finds text (or a regex) in every original message, tool call, tool
+  result and summary of the conversation, earlier chats with the same person included, newest
+  first, with optional `from`/`to` times. `history_describe` opens one hit: a message's full
+  text (capped at 8,000 characters) or a summary with its dates, the summaries inside it and the
+  messages it covers. Neither calls a model, and neither can read another conversation. The
+  system prompt asks the agent to check the originals before it states specifics from older
+  history.
+- A third tool, `history_ask`, answers a question from the original messages behind up to 8
+  summary ids or message refs without loading them into the chat. One call to the summary model
+  (`summaryDag.model`, or the chat's own model when that is unset), with no tools, reads up to
+  about 120,000 characters of originals and returns a short JSON answer (at most 2,000 tokens),
+  whether it found the answer, and the refs it used. Refs it wasn't given are dropped.
 - The history spans the whole conversation, not one transcript. When a session key's
   transcript rotates (idle or daily reset, `/new`, `/reset`), the next turn still sees the
   earlier transcripts' summaries and their not-yet-summarized turns, newest first, within the
@@ -254,9 +289,9 @@ quiet there. While a plugin still claims the session the
 turn stays on the transcript path and the gateway logs
 `context assembly: core requested but <plugin> still claims <stage>` once.
 
-If assembly cannot run (no sqlite/postgres backend, the store is behind the transcript,
-the newest turns alone exceed the budget, or it takes over 2 seconds) the turn uses the
-transcript as before. On those calls the context hooks see no `contextAssembly`, so a
+If assembly cannot run (no sqlite/postgres backend, the store is still behind the transcript
+after waiting up to 3 seconds for the previous turn's writes, the newest turns alone exceed the
+budget, or it takes over 2 seconds) the turn uses the transcript as before. On those calls the context hooks see no `contextAssembly`, so a
 plugin can still shape the transcript; an assembly that misses the deadline never saves
 its plan for later turns. `/context detail` shows `History assembly: core (…)` or
 `History assembly: legacy (<reason>)` for runs where core assembly was requested.
