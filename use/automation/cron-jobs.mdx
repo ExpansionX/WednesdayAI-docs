@@ -17,6 +17,8 @@ sources:
   - src/acp/control-plane/agent-turn-recovery.ts
   - src/config/sessions/cron-job-schema.ts
   - src/config/sessions/cron-job-store.ts
+  - src/cron/isolated-agent/delivery-dispatch.ts
+  - src/infra/outbound/recipient-mirror.ts
 generated: "2026-08-24"
 title: "Cron Jobs"
 ---
@@ -373,6 +375,7 @@ Key behaviors:
 - Default behavior: if `delivery` is omitted, isolated jobs announce a summary (`delivery.mode = "announce"`).
 - `delivery.mode` chooses what happens:
   - `announce`: deliver a summary to the target channel and post a brief summary to the main session.
+  - `nudge`: hand the result to the agent in the person's own chat, and the agent writes the message.
   - `webhook`: POST the finished event payload to `delivery.to` when the finished event includes a summary.
   - `none`: internal only (no delivery, no main-session summary).
 - Isolated jobs stay isolated unless they wake/nudge the named main session.
@@ -443,9 +446,9 @@ Common `agentTurn` fields:
 
 Delivery config:
 
-- `delivery.mode`: `none` | `announce` | `webhook`.
+- `delivery.mode`: `none` | `announce` | `nudge` | `webhook`.
 - `delivery.channel`: `last` or a specific channel.
-- `delivery.to`: channel-specific target (announce) or webhook URL (webhook mode).
+- `delivery.to`: channel-specific target (announce, nudge) or webhook URL (webhook mode).
 - `delivery.bestEffort`: avoid failing the job if announce delivery fails.
 
 Announce delivery suppresses messaging tool sends for the run; use `delivery.channel`/`delivery.to`
@@ -483,6 +486,37 @@ Behavior details:
 - Isolated jobs stay isolated unless they wake/nudge the named main session. `wakeMode`
   `next-heartbeat` skips the immediate post-run wake of the main session (the summary surfaces
   with the next main-session activity); it is not a heartbeat tick.
+
+#### Nudge delivery flow
+
+When `delivery.mode = "nudge"`, the job sends nothing itself. Its result goes to the agent in the
+person's own chat, and the agent there writes the message. When the person replies, the agent
+already has the job's result and what it said.
+
+Behavior details:
+
+- The chat is the one the person replies into: the session that `delivery.channel` and
+  `delivery.to` route to (for example `agent:main:direct:<person>`). If that can't be resolved, the
+  job's `sessionKey` is used. If neither exists, the delivery fails like an announce with no target.
+- The agent receives `Automation "<job name>" finished. Result:` followed by the job's output, as
+  trusted system context.
+- The agent's reply goes to the job's `delivery.channel` / `delivery.to`, not to the chat's last
+  route. The agent can also answer `NO_REPLY` to send nothing.
+- `HEARTBEAT_OK`, `NO_REPLY` and empty output start no nudge.
+- Output with media or channel data can't be passed in a nudge, so it is sent directly, as with
+  `announce`.
+- Each run nudges once: a replayed run is dropped.
+- A nudge waits for a turn already running in that chat.
+- Only isolated `agentTurn` jobs can nudge. CLI: `wednesdayai cron add … --nudge` or
+  `wednesdayai cron edit <id> --nudge`. Control UI: **Delivery → Agent writes it in the person's
+  chat (nudge)**.
+
+#### Sent messages in the person's chat
+
+Announce sends, structured or threaded cron sends, and heartbeat sends are copied into the chat
+the person replies into, so the agent there knows what was sent. The copy goes only to a chat
+that the target routes to. It never goes to `agent:<id>:main`, which nobody chats in. A send from
+the person's own chat isn't copied again. If the copy fails, the send still counts as delivered.
 
 #### Webhook delivery flow
 
@@ -549,11 +583,11 @@ Resolution priority:
 
 Isolated jobs can deliver output to a channel via the top-level `delivery` config:
 
-- `delivery.mode`: `announce` (channel delivery), `webhook` (HTTP POST), or `none`.
+- `delivery.mode`: `announce` (channel delivery), `nudge` (the agent in the person's chat writes the message), `webhook` (HTTP POST), or `none`.
 - `delivery.channel`: `whatsapp` / `telegram` / `discord` / `slack` / `mattermost` (plugin) / `signal` / `imessage` / `last`.
 - `delivery.to`: channel-specific recipient target.
 
-`announce` delivery is only valid for isolated jobs (`sessionTarget: "isolated"`).
+`announce` and `nudge` delivery are only valid for isolated jobs (`sessionTarget: "isolated"`).
 `webhook` delivery is valid for both main and isolated jobs.
 
 If `delivery.channel` or `delivery.to` is omitted, cron can fall back to the main session’s
