@@ -25,10 +25,10 @@ The prompt is intentionally compact and uses fixed sections:
   agent tier, above the cache boundary). Plugin-provided per model via
   `api.registerModelGuidance` (ADR 2632 amendment) — the bundled Bifrost plugin ships the
   GLM text; see [Bifrost](/run/providers/bifrost). No section renders when no resolver matches.
-- **Tooling**: current tool list + short descriptions.
+- **Tooling**: tool usage policy (waits, sub-agents, ACP harness routing, cron reminders). It does not list the tools: the model already receives every tool schema. Set `tooling` to `compact` or `names` for a one-line name list.
 - **Safety**: short guardrail reminder to avoid power-seeking behavior or bypassing oversight.
 - **Skills** (when available): tells the model how to load skill instructions on demand.
-- **WednesdayAI Self-Update**: use `config.patch` for targeted edits; first call `config.get` and pass `payload.hash` as `baseHash`. `config.apply` is default-denied for non-sandbox agents. `update.run` stays available. See [Config writes](/run/gateway/config-writes).
+- **WednesdayAI Self-Update**: use `config.patch` for targeted edits; first call `config.get` and pass `result.hash` from the tool result as `baseHash`. `config.apply` is default-denied for non-sandbox agents. `update.run` stays available. See [Config writes](/run/gateway/config-writes).
 - **WednesdayAI CLI Quick Reference**: primary CLI spelling taught to the model (`wednesdayai …`).
 - **Workspace**: working directory (`agents.defaults.workspace`).
 - **Documentation**: local path to WednesdayAI docs (repo or npm package), public mirror `https://docs.wednesdayai.dev`, and when to read them.
@@ -53,7 +53,7 @@ Constants are exported once from `src/agents/system-prompt.ts` and imported by t
 
 Which side of the boundary a section renders on is fixed by its slot. `src/agents/system-prompt-slots.ts` lists every slot with its tier: agent-tier slots render before the marker, session-tier slots after it. The file also lists the render order of the sections (ADR 2105).
 
-One agent-tier slot is plugin-provided per model: a plugin that registers `api.registerModelGuidance` (ADR 2632 amendment) supplies the `modelAdapter` slot's `## Model Guidance` section, rendered directly after the identity line and above the cache boundary. Core resolves the first non-empty block in registration order for the run's provider/model, trims its text, renders the heading itself (blocks carry no heading), and reports the block's `source` as the slot owner in the prompt report. It renders in `full` and `minimal` modes; `none` stays identity-only. Runs with plugin hooks disabled resolve no guidance. The bundled Bifrost plugin ships the GLM text — see [Bifrost](/run/providers/bifrost).
+One agent-tier slot is plugin-provided per model: a plugin that registers `api.registerModelGuidance` (ADR 2632 amendment) supplies the `modelAdapter` slot's `## Model Guidance` section, rendered directly after the identity line and above the cache boundary. Core resolves the first non-empty block in registration order for the run's provider/model, trims its text, renders the heading itself (blocks carry no heading), and reports the block's `source` as the slot owner in the prompt report. It renders in `full` and `minimal` modes; `none` stays identity-only. Runs with plugin hooks disabled resolve no guidance. The bundled Bifrost plugin ships the GLM text — see [Bifrost](/run/providers/bifrost). When the section renders and `SOUL.md` is loaded, the Project Context SOUL line adds that `## Model Guidance` takes precedence over persona files for reply length and structure; prompts without guidance are unchanged.
 
 Two additive slots accept plugin content: `custom.agent` is the last agent-tier placement (above the cache boundary) and `custom.session` renders directly before `## Runtime`, so no plugin-provided section can follow the runtime section. Blocks come from `before_prompt_build` (`prependSystemContext`, `appendSystemContext`) and from the deprecated `context.collect` `prependSystemPrompt`/`appendSystemPrompt` aliases. Each non-empty block renders as `## Plugin context (source: plugin:<id>)` followed by the block text (internal blank lines preserved), in priority order (ties keep arrival order); blank blocks are skipped. A hook `systemPrompt` that does not contain the base prompt renders as one of these labeled blocks instead of replacing the prompt; a full replacement (equal to or extending the base) still replaces the prompt — the other plugins' blocks keep their placements before `## Runtime` and only the replacing plugin's own suffix is appended at the very end of the prompt — and when several handlers return replacements the highest-priority one wins with a warning naming the rest (ADR 2105).
 
@@ -93,10 +93,12 @@ The effective system prompt is assembled in three tiers, lowest to highest, each
 
 `AGENTS.md` and the other workspace persona files are injected through the `projectContext` section rather than as standalone config. The file list comes from `projectContext.files`, and when an override supplies `files` that list is authoritative and ordered (it replaces the lower tier rather than merging). Because `AGENTS.md` rides inside the same merged precedence, config `systemPrompt` and workspace `AGENTS.md` cannot silently diverge - both resolve through the tiers above.
 
+**Model Guidance vs persona files.** Config tiers do not rank prompt content. Between a plugin's `## Model Guidance` section and the persona files (`SOUL.md`, `IDENTITY.md`), guidance wins for reply length and structure and the persona keeps tone and language; the SOUL line states this whenever both are present (ADR 3151).
+
 The `preset` field chooses a starting shape:
 
 - `default`: keeps all built-in sections at full detail. This is the standard prompt.
-- `lean`: removes repeated guidance and uses a compact Project Context file list.
+- `lean`: removes repeated guidance, drops the tool listing (`tooling: off`; the model already receives the tool schemas), and uses a compact Project Context file list.
 - `minimal`: keeps only essential guidance for constrained agents.
 
 The preset selects which sections render and how verbose they are. It does not control the
@@ -152,7 +154,7 @@ All configurable section keys, their types, and available modes:
 | `projectContext`       | Project Context | `default` / `lean` / `off` + `content[]` + `files[]`     |
 | `runtime`              | Runtime         | `default` / `minimal` / `off`                            |
 
-Sections omitted by the `minimal` preset: `documentation`, `modelAliases`, `team`, `replyTags`, `messaging`, `voice`, `reactions`, `silentReplies`, `heartbeats`, and `runtime`. The `minimal` preset also sets `tooling: names` instead of the full tool listing.
+Sections omitted by the `minimal` preset: `documentation`, `modelAliases`, `team`, `replyTags`, `messaging`, `voice`, `reactions`, `silentReplies`, `heartbeats`, and `runtime`. The `minimal` preset also sets `tooling: off`, since the model already receives the tool schemas.
 
 ```jsonc
 {
@@ -188,6 +190,8 @@ Bootstrap files are trimmed and appended under **Project Context** so the model 
 - `HEARTBEAT.md`
 - `BOOTSTRAP.md` (only on brand-new workspaces)
 - `MEMORY.md` and/or `memory.md` (when present in the workspace; either or both may be injected)
+
+Project Context tells the model the files are a private briefing: it follows them but doesn't quote, summarise or report on them, the inbound metadata or its own configuration to the person unless they ask, so agents stay in character instead of narrating their own configuration. The gateway-generated Inbound Context block carries the same note. When `SOUL.md` is loaded, Project Context also tells the model to embody its persona and tone; when a `## Model Guidance` section also renders, that line adds that the guidance governs reply length and structure.
 
 Without `systemPrompt.sections.projectContext.files`, this legacy bootstrap list remains the default. All loaded bootstrap files are **injected into the context window** on every turn, which
 means they consume tokens. Keep them concise — especially `MEMORY.md`, which can
@@ -253,12 +257,16 @@ The system prompt includes a dedicated **Current Date & Time** section when the
 user timezone is known or message stamps are on. To keep the prompt cache-stable, it only
 includes the **time zone** (no dynamic clock or time format).
 
-Use `session_status` when the agent needs the current time; the status card
-includes a timestamp line.
+When message stamps are on (the default), the section tells the model that the
+latest user message's timestamp (or the turn's `Current time` block, when a
+plugin fills it) is when that message was sent, and to use `session_status` for
+the current time later in a long run. It also carries one prevention line: user
+messages may begin with a system-added timestamp such as
+`[Wed 2026-10-07 21:47 GMT+10]` or carry other bracketed system notes, and
+replies must not begin with either.
 
-When message stamps are on (the default), the section also carries one
-prevention line: user messages may begin with a system-added timestamp such as
-`[Wed 2026-10-07 21:47 GMT+10]`, and replies must not begin with one.
+With stamps off, the section points the agent at `session_status` for the
+current time; the status card includes a timestamp line.
 
 Configure with:
 

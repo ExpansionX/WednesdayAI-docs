@@ -99,49 +99,86 @@ unreadable), the gateway logs it and keeps the other automations running;
 heartbeats do not run until it succeeds. With `cron.enabled: false` heartbeats do
 not run at all, and the gateway and `wednesdayai doctor` say so.
 
-The rest of this page shows the settings as config keys. They are the same
-fields you now edit on the job's `payload.heartbeat` (and `message` for
-`prompt`, the job schedule for `every`).
+Examples on this page edit the heartbeat job. The old `agents.*.heartbeat`
+keys are deprecated after the migration and the job's values win, so don't add
+them to `openclaw.json`.
+
+## Change a heartbeat
+
+Find the agent's job first:
+
+```bash
+wednesdayai cron list   # look for "Heartbeat (<agentId>)" and copy its id
+```
+
+`wednesdayai cron edit` covers the schedule, the prompt, the session context and
+on/off:
+
+```bash
+wednesdayai cron edit <jobId> --enable           # or --disable
+wednesdayai cron edit <jobId> --every 1h         # heartbeat interval
+wednesdayai cron edit <jobId> --context continue # keep one :heartbeat session across runs
+wednesdayai cron edit <jobId> --message "Read HEARTBEAT.md if it exists. If nothing needs attention, reply HEARTBEAT_OK."
+```
+
+Every other setting lives in the job's `payload.heartbeat`. Change it with
+`cron.update`; the patch merges key by key, so send only the keys you change:
+
+```bash
+wednesdayai gateway call cron.update --params '{
+  "id": "<jobId>",
+  "patch": { "payload": { "kind": "agentTurn", "heartbeat": {
+    "target": "last",
+    "lightContext": true,
+    "isolatedSession": true,
+    "skipWhenBusy": true
+  } } }
+}'
+```
+
+Use `payload.heartbeat.model` and `payload.heartbeat.lightContext` for the
+heartbeat's model and light context. The `cron edit --model` and
+`--light-context` flags set job-level fields that a heartbeat job does not read.
+
+A job edit applies from the next heartbeat slot; no gateway restart is needed.
+Agents can't change `payload.heartbeat`: the agent `cron` tool drops it, so
+ask the operator. The tool can still change the job's schedule, `message`,
+`context` and enabled state.
 
 ## Quick start (beginner)
 
-1. Leave heartbeats enabled (default is `30m`, or `1h` for Anthropic OAuth/setup-token) or set your own cadence.
+1. Enable the agent's heartbeat job (`wednesdayai cron edit <jobId> --enable`).
+   The interval is `30m` by default (`1h` for Anthropic OAuth/setup-token); change
+   it with `--every`.
 2. Create a tiny `HEARTBEAT.md` checklist in the agent workspace (optional but recommended).
 3. Decide where heartbeat messages should go (`target: "none"` is the default; set `target: "last"` to route to the last contact).
 4. Recommended for active agents: enable `lightContext`, `isolatedSession`, and `skipWhenBusy`.
 5. Optional: enable heartbeat reasoning delivery for transparency.
 6. Optional: restrict heartbeats to active hours (local time).
 
-Example config:
+Example `payload.heartbeat` (send it with `cron.update` as shown above):
 
 ```json5
 {
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",
-        target: "last", // explicit delivery to last contact (default is "none")
-        directPolicy: "allow", // default: allow direct/DM targets; set "block" to suppress
-        lightContext: true, // keep heartbeat context small
-        isolatedSession: true, // run in a fresh sibling transcript
-        skipWhenBusy: true, // defer while this agent has nested work in flight
-        // toolsAllow: ["session_status"], // bound the isolated heartbeat tool surface
-        // activeHours: { start: "08:00", end: "24:00" },
-        // includeReasoning: true, // optional: send separate `Reasoning:` message too
-      },
-    },
-  },
+  target: "last", // explicit delivery to last contact (default is "none")
+  directPolicy: "allow", // default: allow direct/DM targets; set "block" to suppress
+  lightContext: true, // keep heartbeat context small
+  isolatedSession: true, // run in a fresh sibling transcript
+  skipWhenBusy: true, // defer while this agent has nested work in flight
+  // toolsAllow: ["session_status"], // bound the isolated heartbeat tool surface
+  // activeHours: { start: "08:00", end: "24:00" },
+  // includeReasoning: true, // optional: send separate `Reasoning:` message too
 }
 ```
 
 ## Defaults
 
-- Interval: `30m` (or `1h` when Anthropic OAuth/setup-token is the detected auth mode). Set `agents.defaults.heartbeat.every` or per-agent `agents.list[].heartbeat.every`; use `0m` to disable.
-- Prompt body (configurable via `agents.defaults.heartbeat.prompt`):
+- Interval: `30m` (or `1h` when Anthropic OAuth/setup-token is the detected auth mode). Change it with `wednesdayai cron edit <jobId> --every <duration>`; disable the job to stop heartbeats.
+- Prompt body (the job's `message`; change it with `wednesdayai cron edit <jobId> --message`):
   `Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.`
 - The heartbeat prompt is sent **verbatim** as the user message. The system
   prompt includes a “Heartbeat” section and the run is flagged internally.
-- Active hours (`heartbeat.activeHours`) are checked in the configured timezone.
+- Active hours (`payload.heartbeat.activeHours`) are checked in the configured timezone.
   Outside the window, heartbeats are skipped until the next tick inside the window.
 
 ## What the heartbeat prompt is for
@@ -155,8 +192,8 @@ The default prompt is intentionally broad:
   by using your configured local timezone (see [/concepts/timezone](/build/concepts/timezone)).
 
 If you want a heartbeat to do something very specific (e.g. “check Gmail PubSub
-stats” or “verify gateway health”), set `agents.defaults.heartbeat.prompt` (or
-`agents.list[].heartbeat.prompt`) to a custom body (sent verbatim).
+stats” or “verify gateway health”), set the job's message to a custom body
+with `wednesdayai cron edit <jobId> --message "..."` (sent verbatim).
 
 ## Response contract
 
@@ -171,105 +208,80 @@ stats” or “verify gateway health”), set `agents.defaults.heartbeat.prompt`
 Outside heartbeats, stray `HEARTBEAT_OK` at the start/end of a message is stripped
 and logged; a message that is only `HEARTBEAT_OK` is dropped.
 
-## Config
+## Settings
+
+An example `payload.heartbeat` with every common field. The values are examples; the comments give the defaults (`target` defaults to `"none"`).
 
 ```json5
 {
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m", // default: 30m (0m disables)
-        model: "anthropic/claude-opus-4-6",
-        includeReasoning: false, // default: false (deliver separate Reasoning: message when available)
-        target: "last", // default: none | options: last | none | <channel id> (core or plugin, e.g. "bluebubbles")
-        to: "+15551234567", // optional channel-specific override
-        accountId: "ops-bot", // optional multi-account channel id
-        prompt: "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
-        ackMaxChars: 300, // max chars allowed after HEARTBEAT_OK
-        lightContext: true,
-        isolatedSession: true,
-        skipWhenBusy: true,
-      },
-    },
-  },
+  model: "anthropic/claude-opus-4-6",
+  includeReasoning: false, // default: false (deliver separate Reasoning: message when available)
+  target: "last", // default: none | options: last | none | <channel id> (core or plugin, e.g. "bluebubbles")
+  to: "+15551234567", // optional channel-specific override
+  accountId: "ops-bot", // optional multi-account channel id
+  ackMaxChars: 300, // max chars allowed after HEARTBEAT_OK
+  lightContext: true,
+  isolatedSession: true,
+  skipWhenBusy: true,
 }
 ```
 
-Whether a heartbeat config change needs a gateway restart depends on the config path:
-
-- `agents.defaults.heartbeat.*` (and `agents.defaults.model`, `models`, legacy `agent.heartbeat`)
-  are classified as hot-reloadable with a `restart-heartbeat` action, so a dynamic config reload
-  hands the new config to the running heartbeat runner. It rebuilds its interval and its per-agent
-  state in place — no gateway restart needed.
-- `agents.list[].heartbeat.*` is **not** picked up by a reload today. A change anywhere in the
-  `agents.list` array diffs to the single path `agents.list`, which matches a no-op reload rule, so
-  the change is neither hot-applied nor flagged as needing a restart. Restart the gateway after
-  editing a per-agent heartbeat block.
+The interval is the job's `every` schedule and the prompt is the job's
+`message`; neither goes in `payload.heartbeat`.
 
 ### Scope and precedence
 
-- `agents.defaults.heartbeat` sets global heartbeat behavior.
-- `agents.list[].heartbeat` merges on top; if any agent has a `heartbeat` block, **only those agents** run heartbeats.
+- Each agent has its own heartbeat job, and its `payload.heartbeat` holds that agent's
+  settings. Set every setting you rely on on the job; another agent's job is never read.
 - `channels.defaults.heartbeat` sets visibility defaults for all channels.
 - `channels.<channel>.heartbeat` overrides channel defaults.
 - `channels.<channel>.accounts.<id>.heartbeat` (multi-account channels) overrides per-channel settings.
 
+The `channels.*.heartbeat` visibility keys stay in config; see [Visibility controls](#visibility-controls).
+
 ### Per-agent heartbeats
 
-If any `agents.list[]` entry includes a `heartbeat` block, **only those agents**
-run heartbeats. The per-agent block merges key-by-key over `agents.defaults.heartbeat`
-(so a partial block inherits the rest — set shared defaults once and override per agent).
+Only agents with an enabled heartbeat job run heartbeats. Disable a job to
+stop that agent's heartbeat. To give another agent a heartbeat, add a job for
+it (one per agent):
 
-Example: two agents, only the second agent runs heartbeats.
-
-```json5
-{
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",
-        target: "last", // explicit delivery to last contact (default is "none")
-      },
-    },
-    list: [
-      { id: "main", default: true },
-      {
-        id: "ops",
-        heartbeat: {
-          every: "1h",
-          target: "whatsapp",
-          to: "+15551234567",
-          identity: "alice", // attribute heartbeat runs to the identityLinks key "alice"
-          prompt: "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
-        },
-      },
-    ],
-  },
-}
+```bash
+wednesdayai gateway call cron.add --params '{
+  "name": "Heartbeat (ops)",
+  "agentId": "ops",
+  "enabled": true,
+  "schedule": { "kind": "every", "everyMs": 3600000 },
+  "sessionTarget": "main",
+  "wakeMode": "now",
+  "payload": {
+    "kind": "agentTurn",
+    "message": "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
+    "heartbeat": {
+      "target": "whatsapp",
+      "to": "+15551234567",
+      "identity": "alice"
+    }
+  }
+}'
 ```
 
+A heartbeat job must use `sessionTarget: "main"` and an `every` schedule.
+
 The `identity` value must match an existing `session.identityLinks` key (see
-[Session](/run/gateway/configuration-reference#session)) — unmatched values leave heartbeat runs
-unattributed.
+[Session](/run/gateway/configuration-reference#session)). Unmatched values leave
+heartbeat runs unattributed.
 
 ### Active hours example
 
-Restrict heartbeats to business hours in a specific timezone:
+Restrict heartbeats to business hours in a specific timezone with this
+`payload.heartbeat` patch:
 
 ```json5
 {
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",
-        target: "last", // explicit delivery to last contact (default is "none")
-        activeHours: {
-          start: "09:00",
-          end: "22:00",
-          timezone: "America/New_York", // optional; uses your userTimezone if set, otherwise host tz
-        },
-      },
-    },
+  activeHours: {
+    start: "09:00",
+    end: "22:00",
+    timezone: "America/New_York", // optional; uses your userTimezone if set, otherwise host tz
   },
 }
 ```
@@ -288,36 +300,24 @@ That is treated as a zero-width window, so heartbeats are always skipped.
 
 ### Multi account example
 
-Use `accountId` to target a specific account on multi-account channels like Telegram:
+Use `accountId` in `payload.heartbeat` to target a specific account on
+multi-account channels like Telegram:
 
 ```json5
 {
-  agents: {
-    list: [
-      {
-        id: "ops",
-        heartbeat: {
-          every: "1h",
-          target: "telegram",
-          to: "12345678:topic:42", // optional: route to a specific topic/thread
-          accountId: "ops-bot",
-        },
-      },
-    ],
-  },
-  channels: {
-    telegram: {
-      accounts: {
-        "ops-bot": { botToken: "YOUR_TELEGRAM_BOT_TOKEN" },
-      },
-    },
-  },
+  target: "telegram",
+  to: "12345678:topic:42", // optional: route to a specific topic/thread
+  accountId: "ops-bot",
 }
 ```
 
+The account itself stays in config (`channels.telegram.accounts."ops-bot"`).
+
 ### Field notes
 
-- `every`: heartbeat interval (duration string; default unit = minutes). A blank, whitespace-only, or non-positive value (e.g. `0m`) disables the heartbeat instead of falling back to the 30m default; an unparsable duration is rejected at config validation.
+Fields of the job's `payload.heartbeat`, except where noted.
+
+- `every`: the job's `every` schedule, not a `payload.heartbeat` field. Disable the job to stop heartbeats.
 - `model`: optional model override for heartbeat runs (`provider/model`).
 - `includeReasoning`: when enabled, also deliver the separate `Reasoning:` message when available (same shape as `/reasoning on`).
 - `session`: optional session key for heartbeat runs.
@@ -338,10 +338,10 @@ Use `accountId` to target a specific account on multi-account channels like Tele
 - `to`: optional recipient override (channel-specific id, e.g. E.164 for WhatsApp or a Telegram chat id). For Telegram topics/threads, use `<chatId>:topic:<messageThreadId>`.
 - `accountId`: optional account id for multi-account channels. When `target: "last"`, the account id applies to the resolved last channel if it supports accounts; otherwise it is ignored. With `target: "last"`, an account id that doesn't match a configured account for the resolved channel sends the output to the session chat instead (see the fallback note below). With an explicit channel target, an unknown account id is a config validation error (`unknown heartbeat accountId`); fix the account id.
 - `identity`: optional `session.identityLinks` key (matched case-insensitively against the keys). On match, heartbeat runs carry that canonical identity as the requester identity (`identitySource: "job-config"`). Unmatched or absent values leave runs as unattributed system runs — there is never a default or fallback identity. Attribution is operator-configured only; agents cannot set it.
-- `prompt`: overrides the default prompt body (not merged).
+- `prompt`: the job's `message`, not a `payload.heartbeat` field. It replaces the default prompt body (not merged).
 - `ackMaxChars`: max chars allowed after `HEARTBEAT_OK` before delivery.
 - `suppressToolErrorWarnings`: when true, suppresses tool error warning payloads during heartbeat runs.
-- `lightContext`: when true, heartbeat runs use lightweight bootstrap context and keep only heartbeat-specific bootstrap files such as `HEARTBEAT.md`. Note the interaction with `isolatedSession`: with `isolatedSession: false` (heartbeat shares the main session), the heartbeat keeps the session's normal full bootstrap regardless of `lightContext`, and the HEARTBEAT.md checklist is inlined into the trigger message instead (only when the session's normal bootstrap does not already inject it — the stock bootstrap file list includes HEARTBEAT.md, in which case nothing is duplicated) — this keeps the system prompt byte-identical to user turns so provider prefix caching survives every heartbeat (see [Prompt caching](/build/reference/prompt-caching#byte-stability-across-trigger-kinds)). Only the **reduced bootstrap context** requires an isolated session; prompt selection is separate. `lightContext` also swaps the default heartbeat prompt for the shorter light wording ("Follow the HEARTBEAT.md instructions in your context strictly. Do not infer or repeat old tasks. If nothing needs attention, reply HEARTBEAT_OK."), and a shared-session heartbeat uses that wording too whenever the checklist actually reaches the turn — from the session bootstrap or inlined. When a shared session has nothing to inline (HEARTBEAT.md missing, empty or failed to load, and absent from the session bootstrap), the runner falls back to the default prompt rather than pointing the model at context that is not there. A configured `heartbeat.prompt` wins over both, with one edge: that fallback keys off the resolved prompt text, so a `heartbeat.prompt` set to exactly the light wording is indistinguishable from the light default and is replaced in the nothing-to-inline case too. Any other configured text is used verbatim.
+- `lightContext`: when true, heartbeat runs use lightweight bootstrap context and keep only heartbeat-specific bootstrap files such as `HEARTBEAT.md`. Note the interaction with `isolatedSession`: with `isolatedSession: false` (heartbeat shares the main session), the heartbeat keeps the session's normal full bootstrap regardless of `lightContext`, and the HEARTBEAT.md checklist is inlined into the trigger message instead (only when the session's normal bootstrap does not already inject it — the stock bootstrap file list includes HEARTBEAT.md, in which case nothing is duplicated) — this keeps the system prompt byte-identical to user turns so provider prefix caching survives every heartbeat (see [Prompt caching](/build/reference/prompt-caching#byte-stability-across-trigger-kinds)). Only the **reduced bootstrap context** requires an isolated session; prompt selection is separate. `lightContext` also swaps the default heartbeat prompt for the shorter light wording ("Follow the HEARTBEAT.md instructions in your context strictly. Do not infer or repeat old tasks. If nothing needs attention, reply HEARTBEAT_OK."), and a shared-session heartbeat uses that wording too whenever the checklist actually reaches the turn — from the session bootstrap or inlined. When a shared session has nothing to inline (HEARTBEAT.md missing, empty or failed to load, and absent from the session bootstrap), the runner falls back to the default prompt rather than pointing the model at context that is not there. A custom job `message` wins over both, with one edge: that fallback keys off the resolved prompt text, so a job `message` set to exactly the light wording is indistinguishable from the light default and is replaced in the nothing-to-inline case too. Any other configured text is used verbatim.
 - `isolatedSession`: when true (or when the heartbeat job sets `payload.context`; see [Session context](#heartbeats-are-automation-jobs)), each heartbeat enqueues an `agent.turn` (`kind` heartbeat) and runs in a sibling `:heartbeat` session. With `isolatedSession` or `context: "fresh"` that session is new each run, with no prior conversation transcript; `context: "continue"` keeps its conversation across runs. A positive `wakeGate` also nudges the named main session (`kind` nudge). Delivery routing and duplicate suppression still use the base session. The isolated run resolves its own session **before** any event peek or consume, so it does not drain the base session's queued non-signal events. `contextKey=signal:*` events may transfer into that isolated turn; remaining non-signal events stay on the base session for its next turn. The `:heartbeat` session key suffix causes the storage layer to tag these entries with `trigger_source = 'heartbeat'`; session recall (`readByKey`) and analytics queries automatically exclude them so heartbeat turns do not appear in conversation history or inflate per-turn metrics. See [Session History Hygiene](/build/concepts/session-history-hygiene).
 - `skipWhenBusy`: when true, also skips this agent's heartbeat while its session-keyed subagent or nested lanes are busy.
 - `toolsAllow`: exact tool names an isolated heartbeat may use. `[]` = no tools. Matching is case- and alias-insensitive. When set, the heartbeat also omits the skills list **and skips skill-declared environment overrides**, so a tool that depends on a skill-provided environment variable will not see it. Applies only with `isolatedSession: true`; on a shared-session heartbeat it is ignored with a warn. The list can only narrow the tool surface — the session's policy `tools.allow` still applies, so `toolsAllow` never widens what the agent may use. An allow-list entry that matches no tool logs a `toolsAllow names matched no tool` warn. Unset keeps the agent's full tool surface. The `group:device` entry opts the heartbeat into the linked nodes' device tools — background runs get no device tools unless a run config explicitly allows `group:device` (`tools.alsoAllow`, `heartbeat.toolsAllow`, or a per-run allowlist; `proactive: false` commands stay user-only).
@@ -572,8 +572,8 @@ const result = await api.runtime.signals.nudge({
 
 A **wake-gate** is a cheap, declarative check that decides whether the expensive persona turn runs
 at all. On a negative result **no main-session persona turn runs** — the turn is gated, not silenced
-after running. Set `agents.defaults.heartbeat.wakeGate` (or per-agent
-`agents.list[].heartbeat.wakeGate`) to turn a heartbeat into a wake-gate.
+after running. Set `wakeGate` in the heartbeat job's `payload.heartbeat` to turn a heartbeat into
+a wake-gate.
 
 There are two gate kinds:
 
@@ -593,21 +593,16 @@ Default behaviour is unchanged: a heartbeat with no `wakeGate` set runs exactly 
 
 ### Command wake-gate example
 
+`payload.heartbeat` (with the job on `--every 15m`):
+
 ```json5
 {
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "15m",
-        target: "last",
-        wakeGate: {
-          kind: "command",
-          // Emits e.g. {"wakeAgent":true,"text":"2 unread","data":{"n":2}} on its last stdout line.
-          command: "node ./scripts/inbox-check.mjs",
-          timeoutMs: 10000, // optional; default is 30000 ms
-        },
-      },
-    },
+  target: "last",
+  wakeGate: {
+    kind: "command",
+    // Emits e.g. {"wakeAgent":true,"text":"2 unread","data":{"n":2}} on its last stdout line.
+    command: "node ./scripts/inbox-check.mjs",
+    timeoutMs: 10000, // optional; default is 30000 ms
   },
 }
 ```
@@ -627,20 +622,15 @@ you trust, keep them idempotent, and prefer short timeouts for checks that call 
 
 ### Model wake-gate example
 
+`payload.heartbeat` (with the job on `--every 30m`):
+
 ```json5
 {
-  agents: {
-    defaults: {
-      heartbeat: {
-        every: "30m",
-        wakeGate: {
-          kind: "model",
-          model: "anthropic/claude-haiku-4-5",
-          lightContext: true,
-          prompt: "Scan recent activity. Decide whether the main persona should engage.",
-        },
-      },
-    },
+  wakeGate: {
+    kind: "model",
+    model: "anthropic/claude-haiku-4-5",
+    lightContext: true,
+    prompt: "Scan recent activity. Decide whether the main persona should engage.",
   },
 }
 ```
@@ -678,7 +668,7 @@ By default, heartbeats deliver only the final “answer” payload.
 
 If you want transparency, enable:
 
-- `agents.defaults.heartbeat.includeReasoning: true`
+- `includeReasoning: true` in the job's `payload.heartbeat`
 
 When enabled, heartbeats will also deliver a separate message prefixed
 `Reasoning:` (same shape as `/reasoning on`). This can be useful when the agent

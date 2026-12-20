@@ -96,6 +96,78 @@ and the `/system-prompt` preview all resolve the registration. Direct plugin
 `runtime.analysis` calls build no system prompt, so they get no guidance even on a mapped
 alias.
 
+## Compliance monitoring
+
+When at least one alias is mapped in `guidance.families`, the plugin measures every guided
+reply: `bifrost`-provider runs on a mapped alias, triggered by a user message, steer,
+heartbeat, cron, or sub-agent (memory, compaction, and other internal runs are skipped). It
+takes the final assistant text of each attempt and records, per ISO week (UTC), family, and
+role:
+
+- reply length in characters, and output tokens when the provider reports them
+- whether the reply is over the role's length budget
+- whether the first sentence opens with filler ("Sure!", "Great question", …)
+- whether the reply is answer-first (no filler and no narration such as "Let me…" or
+  "You asked…")
+
+The filler and answer-first checks are fixed English phrase lists: trend indicators, not a
+grader. The text is measured in memory and dropped. Only counts are written, to
+`<stateDir>/bifrost/guidance-compliance.json` (mode 0600, the 8 most recent weeks); the file
+holds no reply text, sender ids, or session ids. Counts are written at most every 5 seconds,
+so a crash can lose the last few seconds of counts.
+
+Users rate the length of their last guided reply with `/feedback verbose` or `/feedback ok`
+(authorized senders only). Each reply takes one label, the label must follow the reply within
+30 minutes, and each family accepts at most `labelLimitPerWeek` labels per week (default 50).
+Tune or turn monitoring off under `guidance.monitor`:
+
+```json
+"guidance": {
+  "families": { "low": "glm" },
+  "monitor": {
+    "enabled": true,
+    "budgets": { "primary": 1500, "subagent": 3000, "automation": 400 },
+    "labelLimitPerWeek": 50
+  }
+}
+```
+
+`budgets` are characters per role (defaults shown). `labelLimitPerWeek: 0` removes the
+`/feedback` command; `enabled: false` removes the measuring, the command, and all writes.
+
+Read the counts on the gateway host:
+
+```bash
+wednesdayai bifrost guidance-report            # 4 most recent weeks, as a table
+wednesdayai bifrost guidance-report --weeks 8 --json
+```
+
+Each row is one week, family, and role: replies, average characters, average output tokens,
+the share over budget, with leading filler and answer-first, and the verbose/ok label counts.
+`--json` prints the same rows with the raw counters.
+
+## Refining guidance
+
+Run the report weekly and act when a family/role row crosses one of these starting
+thresholds (tune them to your traffic):
+
+- more than 20% of replies over budget
+- more than 10% of replies with leading filler
+- at least 10 labels, with `verbose` at or above `ok`
+
+Then:
+
+1. Set a `guidance.prompts.<family>.<role>` override with tighter text. It is config only and
+   takes effect on the next run.
+2. If the built-in text itself needs to change, file a `factory-backlog` issue on
+   ExpansionX/WednesdayAI-core with the `--json` output attached (counts only). Built-in
+   text changes need owner approval.
+3. Compare the next week's report with the previous one.
+
+When Model Guidance renders and the workspace has a `SOUL.md`, the system prompt states that
+Model Guidance takes precedence over persona files for reply length and structure, so a
+chatty persona does not override the length rules.
+
 ## Usage dashboard
 
 Cost arrives in-band as `extra_fields.cost` on `/v1/chat/completions`. This needs a Bifrost
@@ -150,6 +222,27 @@ headers are sent but not yet parsed into Bifrost's attribution fields, and calls
 Note: this section documents HTTP calls. On the OpenAI WebSocket transport (direct `openai`
 provider only), attribution rides the connect headers and is covered by the same
 `attributionHeaders` setting.
+
+## Prompt cache routing
+
+Some upstreams, Together among them, only reuse a cached prompt prefix when the request lands on
+the replica that holds it, and route by `prompt_cache_key`. WednesdayAI sends that field through
+Bifrost only when you opt in:
+
+```json5
+{
+  models: {
+    providers: {
+      bifrost: { promptCacheKey: true },
+    },
+  },
+}
+```
+
+The key is a hash of the agent id and model, so every chat of one agent shares it and it never
+identifies a person. Bifrost must forward the field to the upstream: a Bifrost build that strips
+OpenAI-only fields for OpenAI-compatible custom providers drops it, and calls then behave as
+before.
 
 ## Timeout
 

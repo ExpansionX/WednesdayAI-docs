@@ -178,7 +178,11 @@ In the web client, the **Relationships** panel shows the signed-in person's own 
 - **A person:** their connections graph (select a connected person to open them), contact
   points, recent touch points, **Export** and **Delete person**, which asks first. Each
   connection is labelled with the other person's role (for example "parent" or "works at");
-  a link with no known role reads "connected".
+  a link with no known role reads "connected", and one that has ended reads "former".
+- **Edit:** rename an entry (the old name stays as an alias, so search and sender matching still
+  find it), change whether it is a person, organisation or group (only while it has no
+  connections), add a connection to another entry or to you, remove a connection, or
+  **Merge into another entry** of the same kind. A merge shows **Undo** on the entry it kept.
 
 The same surface exists as gateway methods for integrations: `people-graph.v1.*` on the
 operator scope (each call carries an explicit `ownerKey`) and `people-graph.chat.*` scoped to
@@ -199,6 +203,21 @@ the signed-in chat user. The chat methods include:
 - `people-graph.chat.setSelf`: marks a person as your own card; the previous card is cleared.
 - `people-graph.chat.sortQueue`: the "To sort" queue, `{ unsorted, questions }`: entries
   without a tie and open questions.
+- `people-graph.chat.relate`: `personId`, `type` (the other side's role for `personId`:
+  `parent`, `child`, `sibling`, `partner`, `family`, `friend`, `colleague`, `manager`,
+  `report`, `client`, `vendor`, `works_at`, `member_of` or `other`), and either `otherId` or
+  `me: true`; optional `ended: true` for a connection that has ended. `works_at` and
+  `member_of` link a person (or you) to an organisation or group, from either page; the other
+  types link two people. Answers `{ relationshipId, eventId }`; undo it with
+  `people-graph.chat.undo`.
+- `people-graph.chat.unrelate`: `personId` and a `relationshipId` from that entry's view.
+  Logged, not undoable: add the connection again.
+- `people-graph.chat.rename`: `personId` and `displayName` (1–200 characters).
+- `people-graph.chat.setKind`: `personId` and `kind`. Refused for your own card, and for an
+  entry with connections when the change crosses between person and organisation or group.
+- `people-graph.chat.merge`: `keepId` and `loseId`, entries of the same kind; answers
+  `{ eventId }`.
+- `people-graph.chat.undo`: `eventId` of a merge or connection; reverses it.
 
 ## Imports and backfill
 
@@ -233,6 +252,39 @@ the file `--report` names (readable by you alone). The report lists:
   "parent"),
 - notes saved as the text "null",
 - your own card: the one already set, or the person holding most of your linked accounts.
+
+Once you have read the report, apply it:
+
+```bash
+wednesdayai people cleanup --owner <person> --apply --undo-file <path> \
+  --keep "<name or id>" --keep "<name or id>"
+```
+
+Apply sets the proposed card as your card, turns the listed people into organisations (with
+their automatic-sender domain when no other entry holds it), sets the domain-fragment
+organisations aside, and turns the inverted "child" links into "parent". Each `--keep` leaves
+one listed entry as it is. A listed person who already has connections, and a listed
+organisation that still has a member, is skipped and counted as `skippedConnected`: fix those
+in the app. Automated addresses on
+your card and "null" notes are reported only.
+
+Apply prints counts only and writes an undo record to `--undo-file` (readable by you alone).
+The file must not exist yet, so a second run never replaces the first record, and when it
+can't be written nothing is applied.
+To reverse it, run `wednesdayai people cleanup --owner <person> --undo <path>`. Undo puts
+back every row apply changed as it was, so run it before editing those entries by hand.
+
+To add a connection from the command line, for example after a cleanup:
+
+```bash
+wednesdayai people relate --owner <person> --from "<name or id>" --type parent --to me --apply
+```
+
+`--type` is the role `--to` plays for `--from` (`parent`, `child`, `sibling`, `partner`,
+`family`, `friend`, `colleague`, `manager`, `report`, `client`, `vendor`, `works_at`,
+`member_of` or `other`). `--to me` connects the entry to you, and `--ended` marks a
+connection that has ended. A name must match one entry exactly; otherwise use the id the
+error lists. Without `--apply` it only shows what it would connect.
 
 ## Merging, splitting and undo
 

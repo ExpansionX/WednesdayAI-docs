@@ -13,7 +13,7 @@ WednesdayAI uses **[AgentSkills](https://agentskills.io)-compatible** skill fold
 
 ## Locations and precedence
 
-Skills are loaded from **three** places:
+Skills are loaded from these places:
 
 1. **Bundled skills**: shipped with the install (npm package or OpenClaw.app)
 2. **Managed/local skills**: `~/.openclaw/skills`
@@ -25,6 +25,15 @@ If a skill name conflicts, precedence is:
 
 Additionally, you can configure extra skill folders (lowest precedence) via
 `skills.load.extraDirs` in `~/.openclaw/openclaw.json`.
+
+<Note>
+`~/.agents/skills` and `<workspace>/.agents/skills` no longer load on their own. They are shared
+with coding agents such as Codex, OpenCode and Pi, so on a developer machine they hold many skills
+not meant for your WednesdayAI agents. Their skills are listed as
+[available](#enabling-skills-from-elsewhere): enable the ones you want, or add a whole folder to
+`skills.load.extraDirs`. `wednesdayai doctor` lists the skills that agents lost with this change and
+offers to link them back. Existing chat sessions rebuild their skill list once, on their next turn.
+</Note>
 
 ## Per-agent vs shared skills
 
@@ -38,6 +47,93 @@ In **multi-agent** setups, each agent has its own workspace. That means:
 
 If the same skill name exists in more than one place, the usual precedence
 applies: workspace wins, then managed/local, then bundled.
+
+So an agent sees everyone's skills plus its own, with nothing to allow. Two optional settings on
+an agent narrow that:
+
+- `agents.list[].skillsDeny`: skills this agent must not use. A block always wins.
+  `wednesdayai skills disable <name> --agent <id>` writes it for a skill enabled for everyone.
+- `agents.list[].skills`: a lock. When set, it is the exact set the agent may use (`[]` = none),
+  which suits locked-down agents. `skillsDeny` still applies inside it.
+
+```json5
+{
+  agents: {
+    list: [
+      { id: "main", skillsDeny: ["deploy"] },
+      { id: "kiosk", skills: ["weather"] },
+    ],
+  },
+}
+```
+
+## Enabling skills from elsewhere
+
+Skills installed for other tools (`~/.claude/skills`, `~/.codex/skills`) or kept in a repo are
+**available**, not loaded, and so are those in `~/.agents/skills`. Listing them adds no loading
+folder. Enabling one creates a symlink, not a copy, so the skill stays where it is and updates
+there reach your agents:
+
+```bash
+wednesdayai skills available                      # what's on this machine, and where it's enabled
+wednesdayai skills enable review                  # everyone: links it into ~/.openclaw/skills
+wednesdayai skills enable contracts --agent legal,main   # those agents: links into <workspace>/skills
+wednesdayai skills disable contracts --agent legal       # removes the link
+```
+
+The folders are the state: `ls ~/.openclaw/skills` and `ls <workspace>/skills` show what each
+agent has. To list skills from another folder (a repo checkout, a curated collection), add it to
+`skills.available.dirs`. Agents that share one workspace share its skills; `enable` says so when
+it happens, and `disable --agent` removes the skill for every agent on that workspace. A request
+for several agents checks them all first and changes nothing if any one is refused.
+
+Changes reach agents on their next turn while `skills.load.watch` is on (the default). With the
+watcher off, a running gateway notices a change made from the CLI only after a restart. An agent
+whose workspace lane uses its own skills (`workspaceLanes.skills: "lane"`) reads the lane's `skills` folder, not
+the persona workspace that `--agent` links into.
+
+A symlinked skill is **trusted** when the link points into a skills folder WednesdayAI knows:
+`~/.openclaw/skills`, the agent's `<workspace>/skills`, an available folder,
+`skills.load.extraDirs`, bundled or plugin skills. Only the link's own target is checked, so an
+available skill that is itself a link elsewhere still counts. Any other link in
+`~/.openclaw/skills` or `<workspace>/skills` is **skipped**, not loaded, and
+`wednesdayai skills list` shows nothing for it. `wednesdayai doctor` lists such links and offers
+to add their target folders to `skills.available.dirs`; `skills enable` from a known folder works
+too. A real folder (not a link) in `<workspace>/skills`, such as a skill the agent wrote itself,
+always loads.
+
+### In the Control UI
+
+**Skills → Available on this machine** lists the same skills as `wednesdayai skills available`,
+filtered by source folder, with who has each one: everyone, named agents, or nobody. **Enable**
+asks whether to link it for everyone or for chosen agents; **Disable** removes the link. Skipped
+links show as a banner that points to `wednesdayai doctor`.
+
+**Agents → (agent) → Skills** groups the agent's skills into its own and those shared with
+everyone. For an agent that is not locked, turning a skill off blocks it for that agent only
+(`agents.list[].skillsDeny`). **Lock to these skills** switches the agent to a fixed list
+(`agents.list[].skills`), so skills added later are not picked up until you unlock it. While an
+agent is locked, the toggles edit that list instead; **Unlock** removes the list, so a skill you
+turned off only while locked comes back unless it is also blocked. The **Add from this machine**
+button opens the Available tab.
+
+Agents that share a workspace share its links, so the Enable dialog selects them together.
+
+## WednesdayAI skills (self-configuration)
+
+Bundled skills named `wednesdayai` and `wednesdayai-<feature>` teach agents how to change their own
+setup the supported way: through the `cron` and `gateway` tools or the `wednesdayai` CLI, never by
+editing files under `~/.openclaw/`.
+
+- `wednesdayai`: the house rules for self-configuration and an index of the feature skills.
+- `wednesdayai-automations`: heartbeats (automation jobs), reminders and scheduled jobs.
+- `wednesdayai-config`: reading and changing gateway config, restarts and updates.
+
+Each feature skill lists the docs pages and source files it describes (`docs:` and `sources:`
+frontmatter). A test fails when a skill names a `wednesdayai` command or flag the CLI does not
+have, and `pnpm docs:sources-drift` lists skills whose sources changed without them. Plugins name
+their skills `wednesdayai-<plugin>`, adding `wednesdayai-<plugin>-<area>` only for an area complex
+enough to need its own skill.
 
 ## Plugins + skills
 
@@ -80,6 +176,12 @@ wednesdayai skills install <id> --force
 `https://raw.githubusercontent.com/ExpansionX/WednesdayAI-skills/main/catalog.json`
 (override with `OPENCLAW_SKILLS_CATALOG_URL`). The catalog pins each skill's version and
 sha256 digest, and every entry carries a provenance URL pointing at a Sigstore bundle.
+
+The skills for personal command-line tools that earlier releases bundled (1Password, Apple
+Notes and Reminders, Bear, Hue, Sonos, Spotify, Things, Trello, Whisper, `gog`, `imsg`,
+`peekaboo` and others) now live in this catalog instead of the install. If an agent used one,
+install it again by its old name, for example `wednesdayai skills install openhue`. The catalog's
+source is [ExpansionX/WednesdayAI-skills](https://github.com/ExpansionX/WednesdayAI-skills).
 
 What the command verifies, in order and failing closed:
 
@@ -249,6 +351,18 @@ Note: if the skill name contains hyphens, quote the key (JSON5 allows quoted key
 
 Config keys match the **skill name** by default. If a skill defines
 `metadata.openclaw.skillKey`, use that key under `skills.entries`.
+
+Some bundled skills were renamed into the `wednesdayai-*` family (for example `persona-builder`
+is now `wednesdayai-persona-builder`). Config that still uses an old name keeps working: the
+gateway renames it on load in `skills.entries`, `skills.allowBundled`, agent `skills` and
+`skillsDeny` lists and channel `skills` lists, and rewrites `openclaw.json` on its next start.
+`wednesdayai doctor` reports the old names until then. If both names have an entry, the new one
+wins and the old one is dropped. A renamed skill that keeps its `skillKey` keeps its entry:
+`voice-call` is now `wednesdayai-voice`, but its settings stay under `skills.entries.voice-call`.
+If you have your own skill (workspace or `~/.openclaw/skills`) that uses one of the old names,
+rename it or fix its list entries after upgrading, because the rename also rewrites them. To roll
+back to an older gateway, restore `openclaw.json` from `openclaw.json.bak` (or rename the entries
+back): older gateways don't know the new names.
 
 Rules:
 
