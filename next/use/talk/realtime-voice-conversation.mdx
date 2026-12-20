@@ -256,13 +256,24 @@ The first turn of a new Talk session stops a leftover voice run left by a closed
 
 - **End of turn.** The STT provider ends a turn on silence (`talk.conversation.endOfTurnSilenceMs`,
   default 500 ms for ElevenLabs Scribe's `vad_silence_threshold_secs`), not on a fused
-  turn-detection signal — ElevenLabs Scribe v2 Realtime does not report one today.
+  turn-detection signal — ElevenLabs Scribe v2 Realtime does not report one today. A session's
+  own `endOfTurnSilenceMs` on `talk.session.create` (the web client's **Silence delay**) wins
+  over the config for that session.
 - **Turn resume.** A partial transcript with at least one real word, arriving after end-of-turn
   but before the first assistant audio, cancels the in-flight run with
   `turn.cancelled { reason: "turn-resumed" }` and appends no assistant message (nothing was heard
   yet). The continuation's own commit starts the next turn. Both fragments normally persist as
   user messages followed by one reply; when the cancelled run was still queued behind another
   run, the first fragment may not persist and the reply answers the continuation alone.
+- **Speaking while the agent works.** Once the run has started a tool call and before any reply
+  audio, a new utterance no longer cancels it. It is steered into the running turn, the same way
+  `sessions.steer` mode `inject` works, and the agent picks it up at its next step. When the run
+  can't take it (it is compacting, or another run owns the chat), the utterance waits and starts
+  the next voice turn as soon as this one ends, so its reply is still spoken. Each steer and
+  queue decision is logged at info level (`stt-tts steer`, `queue decision`).
+- **Turn end.** A voice turn ends when its run has really ended, not at the first lifecycle `end`.
+  A run can contain more than one agent loop (for example a recovery step after an interrupted
+  turn, or a retry), and each loop reports its own `end`.
 - **Client-local pause, then server confirmation.** The web client arms its interruption detector only while reply speech (`kind: "speech"`) is playing, not during a filler or acknowledgement one-shot, and re-arms it if playback resumes while that reply is still active. Talking through the filler does not confirm an interruption; speech that continues into the reply interrupts as soon as reply audio starts. The browser then pauses playback locally and sends `talk.session.bargeIn`. The relay confirms the burst on
   the real appended audio (−45 dBFS or louder, sustained at least 250 ms), filters backchannels
   (short per-locale phrases such as "mm-hmm") and echo (≥60% word-token overlap with the text just
