@@ -447,6 +447,7 @@ Common `agentTurn` fields:
 Delivery config:
 
 - `delivery.mode`: `none` | `announce` | `nudge` | `webhook`.
+- `notify`: `now` (default) | `todo` | `none`, background jobs only (see [Result](#result-send-now-add-a-task-or-keep-it)).
 - `delivery.channel`: `last` or a specific channel.
 - `delivery.to`: channel-specific target (announce, nudge) or webhook URL (webhook mode).
 - `delivery.bestEffort`: avoid failing the job if announce delivery fails.
@@ -518,6 +519,28 @@ the person replies into, so the agent there knows what was sent. The copy goes o
 that the target routes to. It never goes to `agent:<id>:main`, which nobody chats in. A send from
 the person's own chat isn't copied again. If the copy fails, the send still counts as delivered.
 
+#### Result: send now, add a task, or keep it
+
+`notify` on a background job (`sessionTarget: "isolated"`, `payload.kind: "agentTurn"`) chooses
+where a run's result goes:
+
+- `now` (the default, also when `notify` is absent): the result goes out through `delivery` as
+  above.
+- `todo`: nothing is sent. The result becomes a task for the person in the Tasks system: title =
+  job name, details = the result, tags `automation` and `automation:<jobId>`, a link back to the
+  run. The person and the job's owner are the job's `identity`, or else the person the delivery
+  target belongs to (`session.identityLinks`). The task waits for their review, so it shows in
+  Needs you, the Tasks panel and the provider's board. Each run makes at most one task.
+  If no Tasks provider is enabled, or no person can be found, the result is sent now instead and
+  the gateway log says why. `HEARTBEAT_OK`, `NO_REPLY` and empty output make no task, and a run
+  that fails is reported as it is today.
+- `none`: nothing is sent and no task is made. The result stays on the run record (`cron runs`).
+  No main-session summary is posted.
+
+A main-session job replies in the chat it runs in, so it only takes `now`. CLI:
+`wednesdayai cron add … --notify todo` or `wednesdayai cron edit <id> --notify none`. Control UI:
+**Delivery → Result**. Tool: `"notify": "todo"`.
+
 #### Webhook delivery flow
 
 When `delivery.mode = "webhook"`, cron posts the finished event payload to `delivery.to` when the finished event includes a summary.
@@ -528,7 +551,7 @@ Behavior details:
 - No channel delivery is attempted in webhook mode.
 - No main-session summary is posted in webhook mode.
 - If `cron.webhookToken` is set, auth header is `Authorization: Bearer <cron.webhookToken>`.
-- Deprecated fallback: stored legacy jobs with `notify: true` still post to `cron.webhook` (if configured), with a warning so you can migrate to `delivery.mode = "webhook"`.
+- Deprecated fallback: stored legacy jobs with the old `notify: true` flag (not the `notify` result setting) still post to `cron.webhook` (if configured), with a warning so you can migrate to `delivery.mode = "webhook"`.
 
 ### Identity attribution
 
