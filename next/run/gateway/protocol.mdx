@@ -462,9 +462,9 @@ answers `enabled: false` and the methods never surface a `show_ui` output;
 "durationMs": <ms>?, "turnSeq": <int>? }`; when the step published a surface, an extra `ui` object is present
   (`{ "surfaceId": "...", "revision": <int> }`). `name` is a display title only - tool arguments
   and results are never included. Start frames may also carry a display `verb` (at most 64
-  characters), `detail` (at most 200 characters) and, for a web search, web page, browser or image
-  step, `hint` (at most 100 characters: the redacted search words, a public website's name, or a
-  photo count - never a path, id or command). `verb` and `detail` are the verb and detail resolved from the shared
+  characters), `detail` (at most 200 characters) and, for a web search, web page, browser, image
+  or delete step, `hint` (at most 100 characters: the redacted search words, a public website's name, a
+  photo count, or `setup file` when an agent deletes its own `BOOTSTRAP.md` - never a path, id or command). `verb` and `detail` are the verb and detail resolved from the shared
   tool-display spec for the step's arguments, where every argument string is passed through
   `redactToolDetail` before the resolver runs (redaction must not race a cap that can cut a
   secret's closing delimiter), and both fields are redacted and capped again before sending -
@@ -2132,11 +2132,14 @@ A link grants the supervisor nothing else: session visibility (ADR 2243) and age
 clearMemberLabel?}` → `{link}` and
   `care.links.end` `{id, expectedRevision}` → `{link}` (`operator.admin`). Both apply only at the
   stored revision (`care_revision_conflict` otherwise); an ended link answers `care_link_ended`.
-- `care.safeContacts.set` `{member, contacts}` → `{member, contacts}` (`operator.admin`) replaces
+- `care.safeContacts.set` `{member, contacts, allowSupervisors?}` → `{member, contacts}`
+  (`operator.admin`) replaces
   the member's safe contacts (up to 10): people who will receive the member's alerts that
-  implicate a supervisor. An active supervisor of the member cannot be one
-  (`care_safe_contact_is_supervisor`), and a safe contact cannot be linked as a supervisor
-  (`care_supervisor_is_safe_contact`).
+  implicate a supervisor. An active supervisor of the member is refused
+  (`care_safe_contact_is_supervisor`) unless `allowSupervisors` is `true` (contract 4.31); that
+  supervisor then also gets the alerts that implicate them, until their link ends, which removes
+  them from the safe contacts. A safe contact cannot be linked as a
+  supervisor (`care_supervisor_is_safe_contact`).
 - Each create, update or end sends `care.links.changed` `{link}` to the supervisor's and the
   member's connections only.
 - `care.people.setName` `{person, name?}` → `{person, name?}` (`operator.admin`) sets the
@@ -2151,7 +2154,8 @@ connection with no person), `care_unknown_person`, `care_self_link`.
 Care alerts (#3116, ADR 3116, contract 4.17) are raised by an agent's `care_alert` tool in the
 member's own direct turn, or by a plugin through `api.care.raiseAlert`. Each alert is about one
 member and is routed once, when it is raised: to the supervisors of the member's active links;
-when it implicates a supervisor, to the member's safe contacts instead, else to the care admins
+when it implicates a supervisor, to the member's safe contacts instead (a supervisor only when an
+admin allowed them there), else to the care admins
 minus every supervisor of the member. With nobody to route to it goes to the care admins and is
 marked `delivery: "undelivered"` (stored with no recipients when there are none). The
 recipients are fixed: ending a link later does not remove anyone from an existing alert.
@@ -2164,7 +2168,7 @@ their own view: a recipient's never includes `recipients`, and names who acknowl
 resolved only when that was the caller; the member's lists who was told (`{person, reason,
 label?}`, `reason` `link`, `safe-contact` or `care-admin`); an admin's is complete, except that an
 admin connection on a device owned by a supervisor of the member never sees that member's alerts
-that implicate a supervisor.
+that implicate a supervisor, unless that supervisor is one of the recipients.
 
 - `care.alerts.list` `{member?, state?, limit?, beforeMs?}` → `{alerts}` (`operator.read`,
   narrow-admitted), newest first. A person sees the alerts they were told about and the alerts
