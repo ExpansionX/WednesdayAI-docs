@@ -448,7 +448,7 @@ Delivery config:
 
 - `delivery.mode`: `none` | `announce` | `nudge` | `webhook`.
 - `notify`: `now` (default) | `todo` | `none`, background jobs only (see [Result](#result-send-now-add-a-task-or-keep-it)).
-- `delivery.channel`: `last` or a specific channel.
+- `delivery.channel`: `last`, a specific channel, or `webchat` (a chat in the web app; see "Delivery (channel + target)" below).
 - `delivery.to`: channel-specific target (announce, nudge) or webhook URL (webhook mode).
 - `delivery.bestEffort`: avoid failing the job if announce delivery fails.
 
@@ -607,7 +607,7 @@ Resolution priority:
 Isolated jobs can deliver output to a channel via the top-level `delivery` config:
 
 - `delivery.mode`: `announce` (channel delivery), `nudge` (the agent in the person's chat writes the message), `webhook` (HTTP POST), or `none`.
-- `delivery.channel`: `whatsapp` / `telegram` / `discord` / `slack` / `mattermost` (plugin) / `signal` / `imessage` / `last`.
+- `delivery.channel`: `whatsapp` / `telegram` / `discord` / `slack` / `mattermost` (plugin) / `signal` / `imessage` / `webchat` / `last`.
 - `delivery.to`: channel-specific recipient target.
 
 `announce` and `nudge` delivery are only valid for isolated jobs (`sessionTarget: "isolated"`).
@@ -615,6 +615,24 @@ Isolated jobs can deliver output to a channel via the top-level `delivery` confi
 
 If `delivery.channel` or `delivery.to` is omitted, cron can fall back to the main session’s
 “last route” (the last place the agent replied).
+
+With `delivery.channel: "last"` and no explicit `delivery.to`, the job sends externally whenever a
+full external route resolves: a recipient on the resolved channel that the channel itself accepts.
+The recipient comes from the session's stored last recipient or that channel's configured
+`defaultTo`. A configured `defaultTo` counts as a live route and wins over the session chat.
+
+Otherwise the output goes to a chat in the web app instead of failing the job, and the gateway logs
+a `cron: delivery target unavailable; delivered to session chat` warning. That covers a session that
+never replied outside the web app, a stored channel with no recipient, a channel that is no longer
+configured, and a stored recipient the channel rejects. `delivery.channel: "webchat"` selects this
+chat explicitly and never warns.
+
+The chat is the job's own session (`sessionKey`), or, when the job names none, the chat that the
+job's `identity` person has with the agent. The chat must already exist. The agent's main session is
+never used, because it belongs to nobody and could show one person's result to everyone. With no
+such chat, the job fails with a delivery error. `nudge` jobs never use it: they need a real channel
+route, because a nudge asks the agent in the person's chat to write the message. Failure alerts (`delivery.failureDestination`) stay
+external-only: they are skipped when no external route exists.
 
 When the agent creates a job from a chat session and omits a target, the cron tool **captures** the
 delivery target at creation time. The creating turn's own route (channel, target, account id) is

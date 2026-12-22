@@ -4,6 +4,7 @@ read_when:
   - A gateway restart leaves chat, deliveries, or session runs blocked
   - Interpreting /readyz recovery snapshots or doctor.recovery.*
   - Understanding storage-backed RPC answers during a restart
+  - What happens to GatewayClient requests sent during the restart window
 title: "Restart recovery"
 ---
 
@@ -148,7 +149,7 @@ gateway log lines `restart-recovery journal unavailable` / `restart-recovery own
 unavailable`, `storage.v1` (`wednesdayai status` or `wednesdayai doctor --deep`), and the
 restart-recovery troubleshooting below.
 
-During shutdown the hold applies in reverse: the storage state turns `stopping` at shutdown entry, so requests arriving between admission close and socket close answer retryable `RECOVERY_NOT_READY` (`storage_stopping`, "gateway is stopping") instead of a storage error, held for up to the same 10 seconds. The socket can close before the hold expires, though, so a client may instead see the connection drop. From the client's perspective both answers are retryable — reconnect and send the request again; it lands on the next process.
+During shutdown the hold applies in reverse: the storage state turns `stopping` at shutdown entry, so requests arriving between admission close and socket close answer retryable `RECOVERY_NOT_READY` (`storage_stopping`, "gateway is stopping") instead of a storage error, held for up to the same 10 seconds. The socket can close before the hold expires, though, so a client may instead see the connection drop. `RECOVERY_NOT_READY` is retryable: send the request again and it lands on the next process. The connection drop needs no retry from a `GatewayClient` caller (the Node client behind the CLI, TUI, and node host): a request issued while the socket is down is held and sent once the client reconnects, for up to 30 seconds. Reconnect attempts come 1, 3, 7, and 15 seconds after the close, so a restart that is listening again within 15 seconds delivers the held request. The ACP bridge does not hold requests: a prompt sent while the gateway is away fails at once, and the editor can send it again. A request that was already sent when the socket dropped still fails with `gateway closed (1012): service restart`, because the old process may have run it.
 
 ## What recovers
 
