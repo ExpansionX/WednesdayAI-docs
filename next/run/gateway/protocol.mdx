@@ -904,7 +904,8 @@ command allowlist above so a gateway deny still wins. The refusal carries
     policy denies the send. `sessions.steer` has no `replyToId` and no `expectedLeafEntryId`: a
     steered or queued message carries neither a reply reference nor a leaf guard.
   - `dictated` (optional boolean) marks speech-to-text provenance: some or all of `message` was
-    dictated. The turn gets a user-role "Speech input (untrusted metadata)" note so the model can
+    dictated. Unless the agent sets `speechInputNote: false`, the turn gets a user-role
+    "Speech input (untrusted metadata)" note so the model can
     tolerate mis-transcribed names (for example a homophone of a person it knows); the note is
     never persisted into the message text.
   - `location` (optional object) carries the device position the user chose to share with the
@@ -1277,7 +1278,8 @@ is authorized (see [Narrow scope method allowlist](#narrow-scope-method-allowlis
     resolution runs after the idempotency dedupe), so a replay never writes duplicate
     media-store files.
   - `dictated` (optional boolean) marks speech-to-text provenance: some or all of `message` was
-    dictated. The turn gets a user-role "Speech input (untrusted metadata)" note so the model can
+    dictated. Unless the agent sets `speechInputNote: false`, the turn gets a user-role
+    "Speech input (untrusted metadata)" note so the model can
     tolerate mis-transcribed names; the note is never persisted into the message text. It is
     ignored for `uiAction` submits, and a turn with the flag stays command-capable.
   - `location` (optional object) carries the device position the user chose to share with the
@@ -2111,7 +2113,7 @@ Errors are `INVALID_REQUEST` with `error.details.reason`: `user_settings_person_
 `user_settings_unknown_key`, `user_settings_invalid_value` and `user_settings_too_large` (the
 value's JSON is over 16 KiB).
 
-### `care.links.*` / `care.safeContacts.set`
+### `care.links.*` / `care.safeContacts.*`
 
 Care links join a supervisor person to a member person (#3098, ADR 3098). Many-to-many: one
 person may supervise several members and a member may have several supervisors; a pair has at
@@ -2134,7 +2136,7 @@ clearMemberLabel?}` → `{link}` and
   `care.links.end` `{id, expectedRevision}` → `{link}` (`operator.admin`). Both apply only at the
   stored revision (`care_revision_conflict` otherwise); an ended link answers `care_link_ended`.
 - `care.safeContacts.set` `{member, contacts, allowSupervisors?}` → `{member, contacts}`
-  (`operator.admin`) replaces
+  (`operator.write`, narrow-admitted since contract 4.34) replaces
   the member's safe contacts (up to 10): people who will receive the member's alerts that
   implicate a supervisor. An active supervisor of the member is refused
   (`care_safe_contact_is_supervisor`) unless `allowSupervisors` is `true` (contract 4.31); that
@@ -2142,6 +2144,25 @@ clearMemberLabel?}` → `{link}` and
   them from the safe contacts. A safe contact cannot be linked as a
   supervisor (`care_supervisor_is_safe_contact`). The call also sends the member's waiting alerts
   (see `care.alerts.*` below) to the new contacts (contract 4.32).
+  An `operator.admin` connection chooses anyone. A person (contract 4.34) chooses only for a member
+  they supervise now (`care_not_found` otherwise), at least one contact
+  (`care_safe_contact_required`), and only from `choices` below or themselves with
+  `allowSupervisors`; any other name answers `care_not_allowed`, whether or not it has an account.
+- `care.safeContacts.list` `{}` (`operator.read`, narrow-admitted, contract 4.34) →
+  `{person, supervised, self?, changes}`, the caller's own view. `supervised` has one row per member
+  they supervise: `{member, safeContacts, fallback, choices}`. `fallback` is `true` when no safe
+  contact is set and care admins would be told; it never names them. `choices` lists who the caller
+  may choose besides themselves: `{person, safeContactFor}`, the current safe contacts and those of
+  the caller's other members in the same family. Two members who both have other supervisors, but
+  none in common, count as different families. `self` is present when someone supervises the caller:
+  `{told}`, who an alert that implicates a supervisor would reach. `changes` holds the last 30 days
+  of changes that touch the caller, newest first: `{id, member, role, safeContacts?, setBy?,
+setAtMs}`, `role` `member`, `supervisor`, `added` or `removed`. The new `safeContacts` are only for
+  `member` and `supervisor`; `setBy` is absent when an admin made the change.
+- A change of safe contacts, including one made by ending the link of a supervisor who was a safe
+  contact, sends `care.safeContacts.changed` `{member}` to the member, their
+  supervisors and the contacts added or removed, and a push ("Something changed in Care") to each
+  of them except whoever made it.
 - Each create, update or end sends `care.links.changed` `{link}` to the supervisor's and the
   member's connections only.
 - `care.people.setName` `{person, name?}` → `{person, name?}` (`operator.admin`) sets the
