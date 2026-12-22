@@ -174,7 +174,7 @@ accounts can have pending codes at the same time.
 
 After the code is accepted, the account is verified with one Graph call
 (`GET /me/mailFolders/inbox?$select=id`) before it starts syncing. On success the account is
-`active`, a nudge confirms the sign-in, and new mail syncs within 15 minutes. Older mail is
+`active`, a nudge confirms the sign-in, and new mail syncs within 6 minutes. Older mail is
 imported only on request: `wednesdayai inbox backfill --source ms365 --account <slot>`.
 A re-added or re-consented account that already has a stored identity must sign in as the
 same identity and reach the same mailbox; otherwise the sign-in is refused (`duplicate-account`
@@ -264,7 +264,7 @@ sign-in. The episode counter is stored with the account, so a gateway restart do
 the same nudge again. On first activation the agent gets one confirmation nudge:
 
 ```text
-Microsoft 365 inbox account "work" is signed in and verified; new mail syncs within 15 minutes. Older mail is imported only if the user asks (inbox.backfill with source "ms365" and accountId "work").
+Microsoft 365 inbox account "work" is signed in and verified; new mail syncs within 6 minutes. Older mail is imported only if the user asks (inbox.backfill with source "ms365" and accountId "work").
 ```
 
 The nudge requires the `agentTurn.agents` grant for the inbox plugin. The bundled inbox
@@ -353,16 +353,23 @@ unaffected. With a single-tenant app, new sign-ins only work against the app hom
 
 ## Polling backoff
 
-Each active account polls its folders every 15 minutes. After a failed pass (Graph 5xx,
+Each active account polls its folders every 6 minutes. After a failed pass (Graph 5xx,
 network, token endpoint) that account waits longer before the next attempt. The wait doubles
 from 15 minutes up to a cap of 2 hours, with some randomness so attempts do not line up, and
 is never shorter than a Graph `Retry-After`. These waits are minimum cooldowns: the next
-attempt runs on the first 15-minute poll after the cooldown ends, so actual spacing can
+attempt runs on the first 6-minute poll after the cooldown ends, so actual spacing can
 include another poll interval. Each failure logs one warning with the earliest retry time.
 Renewal has its own cooldown, so delta failures do not suppress the daily renewal. A
-successful pass resets its own cooldown. A Graph `429` pauses every Graph call for that
+successful pass resets its own cooldown. A Graph `429`, or a `503`/`504` with `Retry-After`,
+pauses every Graph call for that
 account (live ingest, actions, backfill) until the `Retry-After` window ends; other accounts
 keep polling. A signed-out account makes no Graph calls at all.
+
+To stay well inside Graph's per-mailbox limits (10,000 requests in 10 minutes, 4 at once), the
+gateway sends at most 3 Graph requests at once per account (a backfill uses one more). Read and
+category changes to mail it already holds are taken from the delta page, so only new, edited or
+moved messages are fetched. If a message is edited and also read or recategorized between two
+polls, the edited text is not picked up.
 
 ## First sync
 
