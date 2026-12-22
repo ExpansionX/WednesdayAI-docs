@@ -149,13 +149,14 @@ itself.
 }
 ```
 
-| Key                | Meaning                                                                                                                                                                          |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `baseUrl`          | Shohin's address.                                                                                                                                                                |
-| `service`          | A Shohin member kept for WednesdayAI (invite one, for example `wednesdayai@…`). Reads go through it, and tasks that belong to no person (an agent's own work) are created as it. |
-| `people.<person>`  | Each person key from your identity links, with their Shohin email and the env var holding their Shohin API token.                                                                |
-| `defaultProjectId` | Optional. The Shohin project for tasks created without a project. Unset: the provider creates a `WednesdayAI tasks` project as the service member and uses it.                   |
-| `timeoutMs`        | Optional. Per request, default 15000.                                                                                                                                            |
+| Key                              | Meaning                                                                                                                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `baseUrl`                        | Shohin's address.                                                                                                                                                                               |
+| `service`                        | A Shohin member kept for WednesdayAI (invite one, for example `wednesdayai@…`). Reads go through it, and tasks that belong to no person (an agent's own work) are created as it.                |
+| `people.<person>`                | Each person key from your identity links, with their Shohin email and the env var holding their Shohin API token.                                                                               |
+| `people.<person>.personalAgents` | Optional (todos-shohin 1.3.0). Agent ids that may see and change this person's Shohin personal projects while helping them, for example `["main"]`. Unset: only the person, in the Tasks panel. |
+| `defaultProjectId`               | Optional. The Shohin project for tasks created without a project. Unset: the provider creates a `WednesdayAI tasks` project as the service member and uses it.                                  |
+| `timeoutMs`                      | Optional. Per request, default 15000.                                                                                                                                                           |
 
 Tokens are Shohin `user` API tokens (`shn_…`, read-write), one per member, created in Shohin
 under **Settings → Account → MCP API Tokens**. Put them in the gateway environment (for example
@@ -167,8 +168,10 @@ How Shohin maps onto Tasks:
 - **Owner.** A task belongs to the person whose token created it. When an agent creates a task
   for a person, the provider uses that person's token. Tasks created in Shohin by a member who
   is not in `people`, and tasks the service member created, have no owner.
-- **Projects.** Tasks live in organization projects (never personal ones), so the service member
-  can read them. A project's owner is the person who created it. Tasks in the default project
+- **Projects.** Shared tasks live in organization projects, which the service member can read.
+  Personal projects are read and written with the person's own token, so Shohin's history shows
+  their name, also when an allowed agent makes the change. Shohin refuses to move a task between a
+  personal and an organization project. A project's owner is the person who created it. Tasks in the default project
   show no project in Tasks.
 - **Statuses.** Shohin has no `blocked` status; it works out blocked from dependencies. Tasks
   offers the other six, and setting `blocked` is refused. Shohin allows only some status moves;
@@ -185,15 +188,22 @@ Every read and write goes through one scoped service that decides visibility. A 
 your visible set answers "not found", exactly like a missing one, so you cannot even confirm
 that another person has a task.
 
-| Caller                                      | Visible todos                                           | Owner recorded on create                              |
-| ------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------- |
-| Operator (the `todos.v1.*` gateway methods) | every todo, with an optional `ownerPerson` filter       | the request `ownerPerson`, required and may be `null` |
-| A signed-in person P (panel, chat methods)  | tasks owned by P or assigned to P                       | P                                                     |
-| An agent helping person P                   | the same set as P, plus unowned tasks it is assigned to | P                                                     |
-| An agent with no person                     | only unowned tasks assigned to that agent               | `null`, assigned to that agent                        |
+| Caller                                      | Visible todos                                             | Owner recorded on create                              |
+| ------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------- |
+| Operator (the `todos.v1.*` gateway methods) | every todo, with an optional `ownerPerson` filter         | the request `ownerPerson`, required and may be `null` |
+| A signed-in person P (panel, chat methods)  | tasks owned by P or assigned to P, and P's personal tasks | P                                                     |
+| An agent helping person P                   | the same set as P, plus unowned tasks it is assigned to   | P                                                     |
+| An agent with no person                     | only unowned tasks assigned to that agent                 | `null`, assigned to that agent                        |
 
 Projects follow the same rule: a person (or an agent helping them) sees and creates only
 projects owned by that person; an agent without a person sees none.
+
+**Personal tasks.** A provider can also hold private tasks that belong to one person, such as
+Shohin's personal projects. Only that person sees them, plus the agents the provider's own config
+lets in while they help that person in a direct chat. Everywhere else they are left out, because
+someone else could read the answer: group chats, scheduled runs and heartbeats, agents started by
+another agent, the Home feed, the glasses widget and the operator methods. Such tasks and projects are marked
+`personal`. `todos-local` has none.
 
 Principal keys are validated: an owner or assignee person must resolve against your identity
 links, and an assignee agent must be a known agent id, or the request is refused. `assigneePerson` and `assigneeAgent` are mutually exclusive; setting one clears the other.
@@ -210,14 +220,14 @@ scheduled from a due date; due tasks surface in Needs you, the Home feed and Gla
 
 ## Where tasks appear
 
-| Surface                        | What it does                                                                                                                                                                                                                         |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Agent tool `todos`             | The agent lists, creates, updates, completes and annotates tasks, and asks for its "needs you" view. See [Todos API](/next/build/reference/todos-api).                                                                                          |
-| Tasks panel                    | A web-client panel (in the Apps list) with needs-you, grouped open tasks, done, quick-add, a **+ New task** sheet with due date, and a task sheet to change status, due date, priority and assignee, add notes, mark done or cancel. |
-| Glass glance `todos/needs-you` | A count line plus up to five due lines, painted through `glance.widgets.list`; Glass needs no change. Refreshes every 60 seconds.                                                                                                    |
-| Home feed                      | A "needs you" follow-up source registered by feature detection; at most five follow-ups, deduplicated per assistant card.                                                                                                            |
-| Operator RPC                   | The `todos.v1.*` methods for integrations and consoles. See [Todos API](/next/build/reference/todos-api).                                                                                                                                       |
-| Inbox convert-to-task          | An inbox item becomes a task with links back to the item and its thread (see below).                                                                                                                                                 |
+| Surface                        | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent tool `todos`             | The agent lists, creates, updates, completes and annotates tasks, and asks for its "needs you" view. See [Todos API](/next/build/reference/todos-api).                                                                                                                                                                                                                                                                                                                                                                                         |
+| Tasks panel                    | A web-client panel (in the Apps list) with needs-you, grouped open tasks, done, quick-add, a **+ New task** sheet with due date, and a task sheet to change status, due date, priority and assignee, add notes, mark done or cancel. With a personal project, a **All / Work / Personal** switch narrows the list, and a new task lands in the scope or project on screen. Tasks noticed in chat sit in a **Suggested** group with Keep and Dismiss. A task kept in another app has a link to it there, such as **Open in Shohin**. |
+| Glass glance `todos/needs-you` | A count line plus up to five due lines, painted through `glance.widgets.list`; Glass needs no change. Refreshes every 60 seconds.                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Home feed                      | A "needs you" follow-up source registered by feature detection; at most five follow-ups, deduplicated per assistant card.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Operator RPC                   | The `todos.v1.*` methods for integrations and consoles. See [Todos API](/next/build/reference/todos-api).                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Inbox convert-to-task          | An inbox item becomes a task with links back to the item and its thread (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 The glance person resolves as: configured `glancePerson` first, then the single person in
 `session.identityLinks` when exactly one is linked, otherwise the widget renders nothing.
@@ -270,6 +280,12 @@ A provider owns storage for the todos slot. To ship one:
    person, an agent or the operator, in the same shape as a todo's `createdBy` and a note's
    `author`. The scoped service uses it when it exists. The author never changes who owns the
    row or who may see it.
+6. If people can have private rows, implement the optional `forPersonal({ person, agentId? })`
+   (SDK 2.93). It returns the whole provider with that person's private rows and projects
+   included and marked `personal: true`, or `undefined` when there are none for them or that agent
+   may not see them. Its `list` honours `personal: true` (only those) and `personal: false` (none
+   of those). Your plain provider must never return a private row: older cores, operators and group
+   chats use only that one.
 
 The bundled `todos-local` shows the storage pattern: tables `todos`, `todo_notes` and
 `projects` under the `todos-local` storage domain, with a `due_sort` comparison column
