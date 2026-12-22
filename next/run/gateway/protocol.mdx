@@ -2139,7 +2139,8 @@ clearMemberLabel?}` → `{link}` and
   (`care_safe_contact_is_supervisor`) unless `allowSupervisors` is `true` (contract 4.31); that
   supervisor then also gets the alerts that implicate them, until their link ends, which removes
   them from the safe contacts. A safe contact cannot be linked as a
-  supervisor (`care_supervisor_is_safe_contact`).
+  supervisor (`care_supervisor_is_safe_contact`). The call also sends the member's waiting alerts
+  (see `care.alerts.*` below) to the new contacts (contract 4.32).
 - Each create, update or end sends `care.links.changed` `{link}` to the supervisor's and the
   member's connections only.
 - `care.people.setName` `{person, name?}` → `{person, name?}` (`operator.admin`) sets the
@@ -2157,8 +2158,14 @@ member and is routed once, when it is raised: to the supervisors of the member's
 when it implicates a supervisor, to the member's safe contacts instead (a supervisor only when an
 admin allowed them there), else to the care admins
 minus every supervisor of the member. With nobody to route to it goes to the care admins and is
-marked `delivery: "undelivered"` (stored with no recipients when there are none). The
+marked `delivery: "undelivered"` (stored with no recipients when there are none). A supervisor or
+safe contact who is no longer in `session.identityLinks` is passed over (contract 4.32). The
 recipients are fixed: ending a link later does not remove anyone from an existing alert.
+
+The exception is an alert that reached nobody (contract 4.32). When `care.safeContacts.set` names
+a safe contact, that member's unresolved alerts that implicate a supervisor and have no recipients
+are sent to the contacts, with the push and the `care.alert` event. Anyone who has ever supervised
+the member is left out, so an old alert never goes to someone it may be about.
 
 An alert is `{id, ref, member, agentId, severity, category, note, implicatesSupervisor, delivery,
 state, acknowledgedBy?, acknowledgedAtMs?, resolvedBy?, resolvedAtMs?, resolutionNote?,
@@ -2177,8 +2184,11 @@ that implicate a supervisor, unless that supervisor is one of the recipients.
 - `care.alerts.ack` `{id, expectedRevision}` → `{alert}` (`operator.write`, narrow-admitted):
   `open` to `acknowledged`. `care.alerts.resolve` `{id, expectedRevision, note?}` → `{alert}`:
   any open state to `resolved`. Only a recipient may write (`care_not_allowed`; the member is not
-  one), at the stored revision (`care_revision_conflict`); an alert already in that state answers
-  `care_alert_state`. Either stops the red re-notify.
+  one), except that an `operator.admin` connection on a device linked to a person may resolve an
+  alert it can see that has no recipients, or that was sent to that person
+  (`care_person_required` when the device is not linked).
+  Both apply only at the stored revision (`care_revision_conflict`); an alert already in that
+  state answers `care_alert_state`. Either stops the red re-notify.
 - `care.alert` `{alert}` is sent on raise, ack and resolve to the recipients' connections and the
   member's (the member's only for alerts their own agent turn raised), each with their own view,
   on the gateway that made the change. Other gateways' clients see it on their next list.
@@ -2188,6 +2198,23 @@ Each recipient's phone gets an APNs push of kind `care`: title "Care", body "New
 `wai: {kind: "care", id}` for registrations with `watchAnswers: 2`. Care pushes are never muted.
 An open red alert is pushed again every `care.alerts.redRenotifyMinutes` (default 30) until a
 recipient acknowledges or resolves it; in a cluster, exactly one gateway sends each repeat.
+
+### `care.overview`
+
+`care.overview` `{}` (`operator.admin`, #3377, contract 4.32) returns what the Control UI's Care
+page shows: `{enabled, viewer?, persons, links, people, alerts, hiddenAlerts}`. With `care.enabled`
+off, `enabled` is `false` and everything else is empty.
+
+- `viewer` is the person the calling device is linked to, absent when it is not linked.
+- `links` holds every active care link. `people` has one row per configured person with an active
+  supervisor, or with an alert in `alerts` that implicates one: `{person, safeContacts, told, fallback}`. `told` is who an alert that implicates a
+  supervisor would reach now (empty: nobody), and `fallback` the care admins it would reach with no
+  safe contact set.
+- `alerts` holds the unresolved alerts that reached nobody, newest first, from the newest 200.
+- `hiddenAlerts` counts the ones that may be about the viewer: alerts that implicate a supervisor
+  of a member the viewer has supervised, or every implicating alert when the device is not linked.
+  Nothing else about them is sent. The count drops once an alert is delivered, so a viewer who
+  looks after several members can work out whose it was by naming a safe contact.
 
 ### `care.topics.list`
 
