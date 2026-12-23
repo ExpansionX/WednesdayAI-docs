@@ -2265,9 +2265,10 @@ recipient acknowledges or resolves it; in a cluster, exactly one gateway sends e
 ### `care.overview`
 
 `care.overview` `{}` (`operator.admin`, #3377, contract 4.32) returns what the Control UI's Care
-page shows: `{enabled, viewer?, persons, links, people, alerts, hiddenAlerts}`. With `care.enabled`
-off, `enabled` is `false` and everything else is empty.
+page shows: `{enabled, triage, viewer?, persons, links, people, alerts, hiddenAlerts}`. With
+`care.enabled` off, `enabled` is `false` and everything else is empty.
 
+- `triage` (contract 4.40) is `true` while someone is on duty: read `care.triage.list` for the queue.
 - `viewer` is the person the calling device is linked to, absent when it is not linked.
 - `links` holds every active care link. `people` has one row per configured person with an active
   supervisor, or with an alert in `alerts` that implicates one: `{person, safeContacts, told, fallback}`. `told` is who an alert that implicates a
@@ -2278,6 +2279,51 @@ off, `enabled` is `false` and everything else is empty.
   of a member the viewer has supervised, or every implicating alert when the device is not linked.
   Nothing else about them is sent. The count drops once an alert is delivered, so a viewer who
   looks after several members can work out whose it was by naming a safe contact.
+
+### `care.triage.*`
+
+The queue of care alerts the operator's own team handles because no adult in the family picked them
+up (ADR 3422, contract 4.40, all `operator.admin`). It is off, and its lists are empty, until
+someone is on duty. An unresolved alert joins it when it reached nobody, or when it is red and
+nobody who was told has acknowledged it within `care.triage.notOpenedMinutes`.
+
+- `care.triage.list` `{}` → `{duty?, viewer?, open, handled, hidden, hiddenWithoutTeam, more,
+  childProtection}`.
+  - `open` holds the waiting and taken alerts, red ones first, then the soonest `takeByMs`.
+    `handled` holds the ones closed in the last 90 days: red ones nobody reviewed, then newest first. `hidden` counts the open ones
+    that may be about the viewer; nothing else about them is sent. `hiddenWithoutTeam` counts those
+    nobody on duty may handle. `more` is `true` past the first 200 open ones. Red alerts nobody
+    reviewed stay in `handled` after 90 days.
+  - An entry is `{alert, reason, status, addedAtMs, takeByMs, takenBy?, closedBy?, closedAtMs?,
+reviewedBy?, nextPerson?, team, doNotContact, safeAdults, history}`. `reason` is `reached-nobody` or `not-opened`,
+    `status` `waiting`, `taken` or `closed`. `team` lists who may be handed it, `doNotContact` everyone who ever
+    supervised the member when it may be about one of them, and `safeAdults` the safe contacts who
+    never did. `history` rows are
+    `{kind, atMs, by?, person?, reached?, contact?, note?}`; a `called` row with `reached: false`
+    went to nobody's phone.
+- `care.triage.take` `{id, from?}`: takes a waiting alert, or with `from` takes it over from the
+  person who has it.
+- `care.triage.decline` `{id}`: the caller can't, so the next person is told now.
+- `care.triage.handOver` `{id, to}`: asks a team member to take it; it waits again until they do.
+- `care.triage.record` `{id, contact?, note, close?}`: writes what was done, by the person who has
+  it. `contact` is `child-protection`, `police`, `safe-adult`, `family` or `other`. `close: true`
+  closes it. That also resolves an alert that reached nobody; one the family was sent stays open for
+  them.
+- `care.triage.review` `{id, reopen?, note?}`: someone other than who closed it says nothing more is
+  needed, or with `reopen: true` and a note takes it back up.
+- `care.triage.setDuty` `{onDuty?, backup?, lead?}`: who is told first, next and last. `{}` turns
+  the queue off.
+
+The writes answer `{ok: true}` and need a device linked to a person (`care_person_required`). A
+person an alert may be about can't read or act on it (`care_not_found`). Other refusals:
+`care_alert_state` (someone else changed it first), `care_not_allowed`, `care_note_required`,
+`care_duty_required` and `care_unknown_person`. `care.alerts.resolve` by an admin on an alert in the
+queue answers `care_alert_in_triage`.
+
+Team members get an APNs push of kind `care` that names nobody and has no alert id. Red alerts move
+to the next person every `care.triage.urgentMinutes`, day and night, until someone takes them and
+writes a note (a taken one starts again with whoever has it). Others are pushed between
+08:00 and 20:00 only (`agents.defaults.userTimezone`).
 
 ### `channel.pair.*`
 
