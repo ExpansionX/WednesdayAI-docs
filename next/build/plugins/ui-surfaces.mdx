@@ -13,7 +13,7 @@ sources:
   - extensions/ui-surfaces/src/tool.ts
   - packages/ui-contract/src/index.ts
   - src/plugins/registry.ts
-generated: 2026-10-16
+generated: 2026-12-23
 ---
 
 # ui-surfaces plugin
@@ -89,6 +89,10 @@ unless all of these hold:
   `agent`) contains `"ui-surfaces"`;
 - `ctx.sessionId` is present.
 
+`Diagram` and `Picture` are offered only when `ctx.clientCaps` also contains `"ui-visuals"`. A client
+that does not know these parts draws nothing for them, so a connection without the cap gets the tool
+without them.
+
 Otherwise the run's model never sees the tool. `tools.deny: ["show_ui"]` applies as usual on top.
 A rejection is `isError: true` with text `show_ui rejected: <rule>: <detail>` and stores nothing;
 every cap is a refusal, never a prune.
@@ -103,7 +107,9 @@ With `"hud"` (a glasses display), the surface is still stored, so its actions bi
   `value`), whitespace-collapsed, each line cut to 48 characters, at most four lines; when more
   remain, the fourth line is `…`. Button labels are not lines. A `Table` adds a header line of its
   column labels and one line per row, cells in column order joined by `|` (a blank cell shows as
-  `-`; an all-blank row is skipped).
+  `-`; an all-blank row is skipped). A `Diagram` is one line, its `alt` or a
+  description built from its links. A `Picture`
+  is one line, its `label`, or its name when it has none.
 - `details` is `{ ui: {surfaceId, revision}, renderProfile: "hud", hud: { lines, actions } }`,
   where `actions` holds the first two submit buttons as `{ id, label }`. `openUrl` buttons are
   dropped.
@@ -143,9 +149,53 @@ The tool takes a flattened payload validated by `packages/ui-contract` (`validat
 
 - `surfaceId` (optional; mints one when omitted, adds a revision when present).
 - `title` (1..80 chars).
-- `components` — the node list from the 14-component catalog
+- `components` — the node list from the 16-component catalog
   (`Column`, `Row`, `Card`, `Divider`, `Text`, `Image`, `Progress`, `Table`, `Chart`,
+  `Diagram`, `Picture`,
   `TextField`, `CheckBox`, `ChoicePicker`, `DateTimeInput`, `Button`).
+
+### Diagram
+
+A `Diagram` shows things joined by lines: steps, a flowchart, a timeline, a network or a cycle. The
+agent names the items and links, and the client places them. There are no positions.
+
+- `alt` - what the diagram shows, for someone who can't see it. Without it, the client and the
+  glasses build a description from the items and links.
+- `items` (required, 2 to 30) - `{ id, label, look?, tone? }`. `look` is `box` (default), `round` or
+  `question`. `tone` is `ink` (default), `muted`, `blue`, `green`, `red`, `amber`, `purple` or `teal`.
+- `links` (up to 60) - `{ from, to, label?, arrow? }`. `from` and `to` are item ids. `arrow: false`
+  draws a plain line.
+- `direction` - `down` (default) or `right`. The client may turn it to fit a narrow screen.
+
+A label holds up to 80 characters.
+
+```json
+{
+  "id": "d",
+  "component": "Diagram",
+  "alt": "Rain fills the lake, and the sun dries it up again",
+  "items": [
+    { "id": "rain", "label": "Rain", "tone": "blue" },
+    { "id": "lake", "label": "Lake", "look": "round" }
+  ],
+  "links": [
+    { "from": "rain", "to": "lake", "label": "fills" },
+    { "from": "lake", "to": "rain", "label": "dries up" }
+  ]
+}
+```
+
+### Picture
+
+A `Picture` is one of the ready-made pictures that ship with the web client, chosen by `picture`, with an
+optional caption in `label`. The names are `PICTURE_NAMES` in `packages/ui-contract/src/types.ts`. Any
+other name is refused.
+
+## Results and refusals
+
+Two slips that chat models often make are put right before the check: a `picture` on a `Diagram` is
+dropped, and a `Text` with its words in `label` instead of `text` keeps them. Any other prop that a part
+does not take is refused, and the refusal lists the props it does take.
 
 On success it renders the surface inline and in Canvas. On failure it rejects with
 `show_ui rejected: <rule>: <detail>` and stores nothing.
