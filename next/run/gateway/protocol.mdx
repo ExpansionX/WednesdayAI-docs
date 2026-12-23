@@ -2122,15 +2122,18 @@ A link grants the supervisor nothing else: session visibility (ADR 2243) and age
 (ADR 2973) are unchanged.
 
 - `care.links.list` `{includeEnded?, person?}` (`operator.read`, narrow-admitted). A person's
-  connection gets `{asSupervisor, asMember, asSafeContactFor}`: only links they are party to, with
-  any link whose other party is no longer a person left out. An `operator.admin` connection gets
+  connection gets `{asSupervisor, asMember, asSafeContactFor, names?}`: only links they are party to,
+  with any link whose other party is no longer a person left out. `names` maps the people in them to
+  the display names they have set. An `operator.admin` connection gets
   `{links}`, every link (or one `person`'s), with `orphan: true` on a link whose party was removed
   from `session.identityLinks`. `person` from a non-admin answers `care_admin_only`.
 - `care.links.get` `{id}` → `{link}`. A link the caller is not party to answers `care_not_found`.
-- `care.links.create` `{supervisor, member, label?, memberLabel?}` → `{link}` (`operator.admin`).
+- `care.links.create` `{supervisor, member, label?, memberLabel?, handoverAllowed?}` → `{link}`
+  (`operator.admin`).
   `label` is what the member calls the supervisor, `memberLabel` what the supervisor calls the
   member. The link is active at revision 1 with every alert category. A second active link for
-  the same pair answers `care_link_exists`.
+  the same pair answers `care_link_exists`. `handoverAllowed` (contract 4.38, default `false`) is
+  for a parent and their child; see `care.links.update`.
 - `care.links.update` `{id, expectedRevision, label?, clearLabel?, memberLabel?,
 clearMemberLabel?, handoverAllowed?}` → `{link}` and
   `care.links.end` `{id, expectedRevision}` → `{link}` (`operator.admin`). Both apply only at the
@@ -2184,9 +2187,11 @@ and read-only care methods is served, and any other method or session key answer
 sent. Starting, ending, suspending or releasing a hand-over closes every socket of the device; the
 client reconnects and calls `care.handover.get`.
 
-- `care.handover.get` `{}` (`operator.read`, narrow-admitted) → `{active?, members, hasPin}`.
+- `care.handover.get` `{}` (`operator.read`, narrow-admitted) → `{active?, members, hasPin,
+canAddChild?}`.
   `members` are those the calling device can be handed to: `{member, name, agentId, agentName,
-pictureVoice, earlierChatsShown}`; empty for an app's device or a non-browser client. `active`
+pictureVoice, earlierChatsShown, lastHandoverAtMs?}`; `lastHandoverAtMs` is the last activity in a
+  chat they had on a handed-over device; empty for an app's device or a non-browser client. `active`
   is present on a handed-over device: `{member?, memberName?, ownerName, agentId?, sessionKey?,
 earlierChatsShown, suspended}`. With `suspended`, only this method and `care.handover.end` work.
 - `care.handover.start` `{member, pin?}` (`operator.write`, narrow-admitted) → `{ok}`. `pin` is four
@@ -2196,6 +2201,11 @@ earlierChatsShown, suspended}`. With `suspended`, only this method and `care.han
   `care_handover_pin_locked` with `retryAfterMs`.
 - `care.handover.setPin` `{pin}` and `care.handover.setEarlierChats` `{member, enabled}`
   (`operator.write`, narrow-admitted) → `{ok}`, from any device that is the caller's right now.
+- `care.handover.addChild` `{name, label?}` (`operator.write`, narrow-admitted, contract 4.39) →
+  `{member}` adds a person with no account and links them to the caller with hand-over allowed.
+  `label` is what the child calls the caller. It needs `care.addChildren`, and a caller nobody looks
+  after (`care_add_child_not_allowed` otherwise); `care.handover.get` then answers
+  `canAddChild: true`. Also `care_child_name_taken`, and `care_child_limit` after 10.
 - `care.handover.release` `{person}` (`operator.admin`) → `{person, devices}` returns all of a
   supervisor's handed-over devices and clears their PIN.
 
