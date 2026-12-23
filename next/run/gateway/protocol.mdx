@@ -2132,9 +2132,11 @@ A link grants the supervisor nothing else: session visibility (ADR 2243) and age
   member. The link is active at revision 1 with every alert category. A second active link for
   the same pair answers `care_link_exists`.
 - `care.links.update` `{id, expectedRevision, label?, clearLabel?, memberLabel?,
-clearMemberLabel?}` → `{link}` and
+clearMemberLabel?, handoverAllowed?}` → `{link}` and
   `care.links.end` `{id, expectedRevision}` → `{link}` (`operator.admin`). Both apply only at the
   stored revision (`care_revision_conflict` otherwise); an ended link answers `care_link_ended`.
+  `handoverAllowed` (contract 4.37) lets the supervisor hand their device to the member; see
+  `care.handover.*` below.
 - `care.safeContacts.set` `{member, contacts, allowSupervisors?}` → `{member, contacts}`
   (`operator.write`, narrow-admitted since contract 4.34) replaces
   the member's safe contacts (up to 10): people who will receive the member's alerts that
@@ -2171,6 +2173,35 @@ setAtMs}`, `role` `member`, `supervisor`, `added` or `removed`. The new `safeCon
 
 Other errors (`INVALID_REQUEST`, `error.details.reason`): `care_person_required` (a non-admin
 connection with no person), `care_unknown_person`, `care_self_link`.
+
+### `care.handover.*`
+
+A supervisor hands their own browser to a member and gets it back with a PIN (ADR 3434, contract
+4.37). While handed over, the device acts as the member on one session. `agents.list`,
+`sessions.list` and `sessions.direct` answer for that session only, a closed list of chat, voice
+and read-only care methods is served, and any other method or session key answers
+`INVALID_REQUEST` with `error.details.reason` `device_handed_over`. Only that session's events are
+sent. Starting, ending, suspending or releasing a hand-over closes every socket of the device; the
+client reconnects and calls `care.handover.get`.
+
+- `care.handover.get` `{}` (`operator.read`, narrow-admitted) → `{active?, members, hasPin}`.
+  `members` are those the calling device can be handed to: `{member, name, agentId, agentName,
+pictureVoice, earlierChatsShown}`; empty for an app's device or a non-browser client. `active`
+  is present on a handed-over device: `{member?, memberName?, ownerName, agentId?, sessionKey?,
+earlierChatsShown, suspended}`. With `suspended`, only this method and `care.handover.end` work.
+- `care.handover.start` `{member, pin?}` (`operator.write`, narrow-admitted) → `{ok}`. `pin` is four
+  digits, needed the first time only.
+- `care.handover.end` `{pin}` (`operator.write`, narrow-admitted) → `{ok}`, from the handed-over
+  device. A wrong PIN answers `care_handover_pin_wrong` with `triesLeft`; after five,
+  `care_handover_pin_locked` with `retryAfterMs`.
+- `care.handover.setPin` `{pin}` and `care.handover.setEarlierChats` `{member, enabled}`
+  (`operator.write`, narrow-admitted) → `{ok}`, from any device that is the caller's right now.
+- `care.handover.release` `{person}` (`operator.admin`) → `{person, devices}` returns all of a
+  supervisor's handed-over devices and clears their PIN.
+
+Other reasons: `care_handover_device` (this device can't be handed over),
+`care_handover_not_allowed`, `care_handover_no_agent`, `care_handover_pin_exists`,
+`care_handover_pin_required`, `care_handover_none` (not handed over), `care_handover_no_pin`.
 
 ### `care.alerts.*`
 
