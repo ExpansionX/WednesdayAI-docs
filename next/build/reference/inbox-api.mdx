@@ -98,6 +98,7 @@ Params:
 | `query`           | string, optional  | search subject, sender and body (at most 200 characters, trimmed); combines with every other filter                                                                            |
 | `includeArchived` | boolean, optional | also return archived items (default: excluded)                                                                                                                                 |
 | `includeDeleted`  | boolean, optional | also return source-deleted (tombstoned) items (default: excluded)                                                                                                              |
+| `folderKind`      | string, optional  | only `junk`, only `drafts` or only `deleted` mail (Microsoft 365); without it all three are left out                                                                           |
 | `limit`           | number, optional  | page size                                                                                                                                                                      |
 | `before`          | string, optional  | opaque composite cursor `"<ts>:<id>"` from a previous page                                                                                                                     |
 
@@ -307,6 +308,7 @@ classification taxonomy), `ts` (ms epoch), `sourceReadState`, `category`, `polic
 `skipped-history` or `done`), `classifiedAt` (ms epoch of the verdict, or `null` when not
 yet classified or classified before the field existed), `classifyModel`
 (`"<provider>/<model>"` of a model verdict, or `null`),
+`folder` (`junk`, `drafts`, `deleted` for mail still in the trash, or `null`; Microsoft 365 only),
 `deleted` (boolean — the source deleted this item; the row is retained as a tombstone,
 never erased), `deletedAt` (first tombstone timestamp, ms epoch, or `null`), `archived`
 (boolean — this item is archived; archived items are excluded from `unreadTotal` and
@@ -340,8 +342,8 @@ and a later re-ingest of the same message brings its HTML part, the HTML renderi
 supersedes the plain-text one. An HTML rendering is final. Each raw variant is stored once:
 a later ingest can add a missing HTML or plain-text variant but never changes a stored one.
 
-Wire-schema note: `includeArchived` / `includeDeleted` and the `deleted` / `deletedAt` /
-`archived` item fields are additive on the wire but not yet declared in the strict
+Wire-schema note: `includeArchived` / `includeDeleted` / `folderKind` and the `folder` /
+`deleted` / `deletedAt` / `archived` item fields are additive on the wire but not yet declared in the strict
 protocol schema — any declared registry change forces a protocol major, so declaration
 waits for the next one. Tolerant readers must accept the fields' presence; validators pinned to the generated
 schema cannot send the new params until then.
@@ -367,12 +369,13 @@ Visibility:
   counts exclude deleted items.
 - The agent `inbox.search` tool finds deleted mail (Gmail and Microsoft 365), returned with
   its `deleted` / `deletedAt` mark. Deleted means gone from the mailbox: mail that is still in
-  Deleted Items or Trash is archived, not deleted, and search returns it without a mark. It leaves out deleted chat messages, and any deleted item
+  Deleted Items has `folder: "deleted"` (Gmail's Trash: archived, without a mark). Search also finds
+  drafts, and finds junk only with `includeJunk: true`. It leaves out deleted chat messages, and any deleted item
   when `unreadOnly` is set.
 - `includeDeleted: true` on `inbox.list` / `inbox.v1.list` opts in to tombstoned rows,
-  returned with their `deleted` / `deletedAt` mark.
+  returned with their `deleted` / `deletedAt` mark, and to mail in Deleted Items.
 - The thread view (`inbox.v1.thread`) is the historical view: it always includes deleted
-  rows with their mark.
+  rows with their mark. It leaves out junk and drafts.
 
 Rows are never dropped anywhere in the pipeline. Disabling a source's inbox ingestion never
 removes existing rows.
