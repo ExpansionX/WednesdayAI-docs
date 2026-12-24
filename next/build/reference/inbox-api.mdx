@@ -10,7 +10,7 @@ title: "Inbox API"
 
 The inbox plugin exposes a versioned, consumer-grade client API over the gateway WebSocket:
 `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, `inbox.v1.capabilities`,
-`inbox.v1.folders`, and the drafting methods (`inbox.v1.draft`, `inbox.v1.draftState`,
+`inbox.v1.folders`, `inbox.v1.attachment`, and the drafting methods (`inbox.v1.draft`, `inbox.v1.draftState`,
 `inbox.v1.assignAgent`, `inbox.v1.discardDraft`), plus the operator-only
 `inbox.v1.prefilterStatus`. The
 methods are registered by the inbox plugin (`extensions/inbox`) via
@@ -24,8 +24,8 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
 
 ## Scopes and ownership
 
-- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, `inbox.v1.folders` and
-  `inbox.v1.draftState` require `operator.sessions.read` (narrow) or operator scopes;
+- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, `inbox.v1.folders`,
+  `inbox.v1.attachment` and `inbox.v1.draftState` require `operator.sessions.read` (narrow) or operator scopes;
   `inbox.v1.action`, `inbox.v1.draft`, `inbox.v1.assignAgent` and `inbox.v1.discardDraft`
   require `operator.sessions.write` or operator scopes. `inbox.v1.prefilterStatus` requires
   `operator.read` and is never admitted to narrow callers. Unclassified methods fail closed
@@ -85,22 +85,23 @@ Lists inbox items, newest first, filtered and paginated.
 
 Params:
 
-| Param             | Type              | Notes                                                                                                                                                                          |
-| ----------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source`          | string, optional  | e.g. `"gmail"`, `"slack"`                                                                                                                                                      |
-| `accountId`       | string, optional  | omitted = all owned accounts for the source                                                                                                                                    |
-| `threadKey`       | string, optional  | scope the list to one thread                                                                                                                                                   |
-| `unreadOnly`      | boolean, optional | inbound items not yet agent-read                                                                                                                                               |
-| `category`        | string, optional  | rule category filter                                                                                                                                                           |
-| `policyFlag`      | string, optional  | `financial`, `legal`, `safety`, `low-confidence`                                                                                                                               |
-| `reviewQueueOnly` | boolean, optional | items where `category='Unclear'` or `policyFlag` is set                                                                                                                        |
-| `needsYouOnly`    | boolean, optional | items whose thread awaits the owner's reply (`replyState` `to_reply`), items with a `needsReason` whose thread is not `awaiting_reply`, `category='Unclear'` or a `policyFlag` |
-| `query`           | string, optional  | search subject, sender and body (at most 200 characters, trimmed); combines with every other filter                                                                            |
-| `includeArchived` | boolean, optional | also return archived items (default: excluded)                                                                                                                                 |
-| `includeDeleted`  | boolean, optional | also return source-deleted (tombstoned) items (default: excluded)                                                                                                              |
-| `folderKind`      | string, optional  | only `junk`, only `drafts` or only `deleted` mail (Microsoft 365); without it all three are left out                                                                           |
-| `limit`           | number, optional  | page size                                                                                                                                                                      |
-| `before`          | string, optional  | opaque composite cursor `"<ts>:<id>"` from a previous page                                                                                                                     |
+| Param             | Type              | Notes                                                                                                                                                                                     |
+| ----------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`          | string, optional  | e.g. `"gmail"`, `"slack"`                                                                                                                                                                 |
+| `accountId`       | string, optional  | omitted = all owned accounts for the source                                                                                                                                               |
+| `threadKey`       | string, optional  | scope the list to one thread                                                                                                                                                              |
+| `unreadOnly`      | boolean, optional | inbound items not yet agent-read                                                                                                                                                          |
+| `category`        | string, optional  | rule category filter                                                                                                                                                                      |
+| `policyFlag`      | string, optional  | `financial`, `legal`, `safety`, `low-confidence`                                                                                                                                          |
+| `reviewQueueOnly` | boolean, optional | items where `category='Unclear'` or `policyFlag` is set                                                                                                                                   |
+| `needsYouOnly`    | boolean, optional | items whose thread awaits the owner's reply (`replyState` `to_reply`), items with a `needsReason` whose thread is not `awaiting_reply`, `category='Unclear'` or a `policyFlag`            |
+| `query`           | string, optional  | search subject, sender and body (at most 200 characters, trimmed); combines with every other filter                                                                                       |
+| `includeArchived` | boolean, optional | also return archived items (default: excluded)                                                                                                                                            |
+| `includeDeleted`  | boolean, optional | also return source-deleted (tombstoned) items (default: excluded)                                                                                                                         |
+| `folderKind`      | string, optional  | only `junk`, only `drafts` or only `deleted` mail (Microsoft 365); without it all three are left out; `deleted` with `includeDeleted` also lists mail that is gone from its mailbox       |
+| `everyFolder`     | boolean, optional | archived, junk, drafts and deleted mail too, as the web client's search does; chat messages that were taken back stay out; leave out `includeArchived`, `includeDeleted` and `folderKind` |
+| `limit`           | number, optional  | page size                                                                                                                                                                                 |
+| `before`          | string, optional  | opaque composite cursor `"<ts>:<id>"` from a previous page                                                                                                                                |
 
 Result: `{ items, nextBefore?, unreadTotal? }` — `items` is an array of serialized items,
 each including `availableActions` and, when the item has a thread row, `replyState` (the
@@ -125,7 +126,8 @@ Params: `source` (required), `threadKey` (required), `accountId` (optional).
 
 Result: `{ thread, items, itemsTruncated? }` — `thread` is the thread row (title,
 participant, reply state, last-seen markers); `items` is the complete ordered item list
-with `availableActions`. There is no thread-level cursor; completeness is exact up to the
+with `availableActions`. Junk and drafts are left out; mail in the trash and mail that is gone
+from its mailbox are included, with `folder` or `deleted` set. There is no thread-level cursor; completeness is exact up to the
 server's hard cap of 1000 items, past which the response is cut and `itemsTruncated` is
 `true`.
 
@@ -217,6 +219,27 @@ Result: `{ folders: Array<{ id, name }> }`, sorted by name. MS365 returns every 
 nested ones included; Gmail returns the account's user labels (system labels such as INBOX
 and SENT are left out). A source without folders (chat sources) returns an empty list. A
 source failure returns `UNAVAILABLE`.
+
+### `inbox.v1.attachment`
+
+Gives a short-lived address for one attachment.
+
+Params: `id` (item id, required), `index` (the attachment's `index` on the item, required). A
+narrow caller must own the account.
+
+Result: `{ ok: true, path, expiresAt }`. `path` is on the gateway (`/v2/media/t/<ticket>`), needs no
+token and works for an hour; add `?download=1` to save the file under its name. The gateway serves
+the copy it kept, or fetches the file from the mailbox when it has none yet. Otherwise
+`{ ok: false, reason }`:
+
+- `unsupported`: the attachment is a link to a cloud file, which only the mailbox can open.
+- `gone`: the message left its mailbox before a copy was kept.
+- `not-found`: no such item or attachment.
+
+A mailbox that cannot be reached returns `UNAVAILABLE`.
+
+Items from a source that can fetch files (Microsoft 365) carry
+`attachments: Array<{ index, name, mime, size }>` when they have any; the key is absent otherwise.
 
 ### Reply drafting
 
@@ -342,7 +365,7 @@ and a later re-ingest of the same message brings its HTML part, the HTML renderi
 supersedes the plain-text one. An HTML rendering is final. Each raw variant is stored once:
 a later ingest can add a missing HTML or plain-text variant but never changes a stored one.
 
-Wire-schema note: `includeArchived` / `includeDeleted` / `folderKind` and the `folder` /
+Wire-schema note: `includeArchived` / `includeDeleted` / `folderKind` / `everyFolder` and the `attachments` / `folder` /
 `deleted` / `deletedAt` / `archived` item fields are additive on the wire but not yet declared in the strict
 protocol schema — any declared registry change forces a protocol major, so declaration
 waits for the next one. Tolerant readers must accept the fields' presence; validators pinned to the generated
