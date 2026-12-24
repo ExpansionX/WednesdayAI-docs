@@ -8,6 +8,8 @@ title: "ui-surfaces plugin"
 audience: developer
 sources:
   - extensions/ui-surfaces/index.ts
+  - extensions/ui-surfaces/src/canvas-service.ts
+  - extensions/ui-surfaces/src/canvas-tools.ts
   - extensions/ui-surfaces/src/media-files.ts
   - extensions/ui-surfaces/src/media-tool.ts
   - extensions/ui-surfaces/src/provider.ts
@@ -143,6 +145,48 @@ same rule as every other plugin-owned store: sqlite by default, or Postgres in t
 `plugins.entries["ui-surfaces"].config.storage`. The store is append-only - no DELETE anywhere -
 and keyed by `sessionId`, so a reset or `/new` starts an empty Canvas without touching old rows
 (ADR 0098).
+
+Canvases kept in Spaces use the same backend, in their own tables: `canvases`, `canvas_items`,
+`canvas_item_people` (each person's opened and read marks) and `canvas_changes` (what Undo reads).
+
+## Canvases kept in Spaces
+
+A canvas (ADR 3599) is a lasting list of items in one of a person's Spaces. People, their agent and
+background jobs all write to the same one. The plugin registers the store as a `CanvasProvider` with
+`api.registerCanvasProvider(provider)`; the gateway methods are in the
+[protocol page](/next/run/gateway/protocol#canvases-kept-in-spaces).
+
+Everyone has a Personal Space. Other Spaces come from the one plugin that calls
+`api.registerSpaceProvider(provider)`:
+
+```ts
+api.registerSpaceProvider({
+  // Only the Spaces this person may open. Leave out their default Personal one: core adds it.
+  async listSpaces(person) {
+    return [{ id: "family", name: "Family", role: "editor", shared: true }];
+  },
+});
+```
+
+If `listSpaces` throws, the person keeps Personal and the other Spaces are hidden until it works
+again. Both seams have a single owner, like `registerUiSurfaceProvider`.
+
+The agent gets two tools, `canvas_read` and `canvas_edit`, in a person's own direct chat and in an
+automation set up for them. They are never offered in a group or a channel. `tools.deny` applies as
+usual. Text in items is given to the model as untrusted data.
+
+A job writes over an admin connection and names the person it works for:
+
+```bash
+wednesdayai gateway call canvas.items.sync --params '{
+  "person": "ana", "space": "Personal", "slug": "news", "title": "News", "status": "ok",
+  "items": [{ "key": "story-1", "title": "A story", "url": "https://example.com/1" }]
+}'
+```
+
+Send `"status": "check"` first to read the canvas's instructions and what was discarded, and
+`"status": "failed"` with a `note` when a run fails: the last good items stay. Give items without a
+date, such as news stories, a `showUntil` day so they leave the list by themselves.
 
 ## Transcript carriers
 

@@ -467,7 +467,7 @@ them on demand. The summary per account reads
 
 ### `inbox.backfill` tool
 
-The agent surface is a plugin tool — no gateway method and no grant (backfill is
+The agent surface is a plugin tool with no grant (backfill is
 source-read plus store-local write, the same class as the read-side tools). Ops:
 
 | `op`              | Params                                                                                         | Result                                                                                                                       |
@@ -477,6 +477,12 @@ source-read plus store-local write, the same class as the read-side tools). Ops:
 | `cancel`          | `runId` (required)                                                                             | `{ runId, cancelled: true }`; aborts the run between pages                                                                   |
 
 Run status is `running`, `done`, `error`, or `cancelled`; the snapshot carries `mode`.
+An ms365 fetch run carries on by itself after a gateway restart, under a new `runId`, and after
+throttling, a network fault or a new sign-in. While it waits to try again, its status stays
+`running` and `waiting` holds `{ reason, until, error }` with reason `throttled`, `signed-out` or `retry`.
+A start for several ms365 accounts makes one run per account and lists them in `runs`.
+See [Microsoft 365 backfill](/next/build/reference/inbox-ms365#backfill). Runs of other sources end at an
+error or a restart.
 Per-account progress counters: `pages`, `scanned`, `inserted`, `updated`, `tombstoned`,
 plus `resumed` and `done`. Where the source can count (ms365), `total` is the number of messages
 the whole walk is expected to pass, and `earlier` is how many an interrupted run of the same walk
@@ -497,7 +503,8 @@ Checkpoints ride the existing inbox cursor rows — no new table, no schema chan
 the scope `backfill:<accountId>` (collision-free with the existing bare account scopes,
 `reconcile:<account>`, and `ms365-delta:<folderId>`). The value is JSON
 `{"v":1,"since":<epoch-ms|null>,"position":<opaque string|null>,"done":<bool>,"passed":<messages so far>}`;
-`position` is fetcher-opaque and persisted verbatim.
+`position` is fetcher-opaque and persisted verbatim. A run that carries on by itself is also saved
+under `backfill-run:<accountId>` (range, start time, last progress) until it ends.
 
 Per-page atomicity mirrors the live scanner contract: inside one per-account ingest lock
 the runner upserts the page item by item, then advances the cursor. A throw skips the

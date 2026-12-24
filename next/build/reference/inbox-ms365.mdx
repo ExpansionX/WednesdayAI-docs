@@ -476,15 +476,35 @@ source runs delta-poll-only.
 ## Backfill
 
 The Channels page starts an import for one account and shows it while it runs. It uses the
-gateway methods `inbox.backfill.start`, `inbox.backfill.list` and `inbox.backfill.stop`, which
-need an operator connection. A run lives in the gateway's memory, so a gateway restart ends it;
-start it again and messages already stored are not added twice. An import of everything resumes
-from its last checkpoint; one with a start date begins again.
+gateway methods `inbox.backfill.start`, `list` and `stop`, which need an
+operator connection.
+
+An import started there or by the agent carries on by itself. It saves its place after every page
+of 100 messages, so usually at most one page is
+read again, and no message is stored twice:
+
+| What happens                         | What the import does                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| The gateway restarts or crashes      | It continues from the saved place when the gateway is back, with the same range                            |
+| Microsoft asks to slow down          | It waits at least as long as Microsoft asks, longer each time it is asked again, then continues            |
+| The network or Microsoft Graph fails | It tries again after 1 minute, then 2, 4 and so on, up to every 30 minutes, for as long as the fault lasts |
+| The account needs a new sign-in      | It looks once a minute and continues after the sign-in                                                     |
+| Someone chooses **Stop**             | It ends. Mail that arrived stays                                                                           |
+| The account is removed               | It ends, also while it waits                                                                               |
+
+After **Stop**, an import of everything resumes from its last checkpoint when you start it again;
+one with a start date begins again. A run of the `wednesdayai inbox backfill` command belongs to
+that command, so the gateway never carries it on. Do not run it for an account whose import is
+under way or waiting in the gateway: both keep their place in the same checkpoint, so the
+import may start over.
+
+The saved place holds a page link from Microsoft. When Microsoft no longer accepts it, for example
+after a long wait, the import reads that one folder again from its start, at most once a day.
 
 While it runs, the page shows how many messages have passed out of the total. For **Everything**
 the total is the item count Microsoft keeps for each folder in the walk. For a limited range it is
 Microsoft's count of the messages in that range (`$count` with the same date filter), which can be
-slightly off, so the page says "about". The total is read once when the run starts. The page shows
+slightly off, so the page says "about". The total is read when the import starts and each time it carries on. The page shows
 only the messages so far when Microsoft gives no count, when more messages arrive than the total
 said, or when the run resumes one that was started by an earlier version.
 
@@ -515,14 +535,16 @@ behavior:
   server-side `$filter=receivedDateTime ge <since>`; a client-side timestamp guard under
   that filter drops anything older that a `$skiptoken` boundary still returns.
 - **Checkpoints** — the opaque resume position is JSON
-  `{"f":<0 Inbox | 1 Sent Items | folder id>,"link":<nextLink|null>}` in the account-scoped
+  `{"f":<0 Inbox | 1 Sent Items | folder id>,"link":<nextLink|null>}`, plus
+  `"again":<epoch-ms>` in a folder that started over, in the account-scoped
   `backfill:<account>` cursor row. The other folders are walked in id order, so a resumed run
   finds its place even if folders were added or deleted.
 - **Throttling and sign-in**: pages use the same per-account Graph client rules as the live
   delta poll. The client retries once after a `Retry-After` of up to 30 s. A longer wait
-  ends the run with a typed throttling error and pauses that client until the window passes.
-  The checkpoint lets the next run resume from the last committed page. Backfill never
-  starts a sign-in; a signed-out account stops the run with the needs-sign-in error.
+  ends the command with a typed throttling error and pauses that client until the window passes;
+  an import in the gateway waits and carries on. The checkpoint lets the next run resume from
+  the last committed page. Backfill never starts a sign-in; a signed-out account stops the
+  command with the needs-sign-in error.
 - **Message shape** — backfill pages and the live `GET /me/messages/{id}` fetch send the same
   explicit `$select` (`MS365_MESSAGE_SELECT`, including `internetMessageHeaders`), so backfilled
   rows carry the same `raw_json` fields as live-ingested ones. Attachment metadata is hydrated
