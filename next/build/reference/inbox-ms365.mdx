@@ -44,16 +44,31 @@ only needed for the legacy app-only mailbox (below).
 ## 2. Accounts in the inbox database
 
 Every mailbox is one row in the `ms365_accounts` table of the inbox database (SQLite or
-Postgres, the same database `inbox.storage` selects). The row is keyed by a **slot label** —
-`work`, `home`, `invoices`, anything you like — and that label is also the account id of the
-mail it ingests (`ms365:work:<message id>`) and of its owner binding. Slot labels are
-lowercase letters, digits and hyphen, at most 32 characters, starting with a letter or digit.
+Postgres, the same database `inbox.storage` selects). An account has two labels:
+
+- **Id** — a UUID made when the account is added. It never changes, and it is what the mail
+  (`ms365:<id>:<message id>`), cursors and owner bindings point at. An account that existed
+  before ids were introduced keeps its old label as its id (for example `default` or `work`).
+- **Name** — what people see and type: `Work`, `Home`, `Invoices`. 1 to 40 characters on one
+  line, unique among the accounts you have now (upper and lower case count as the same). You
+  can change it at any time, and a removed account's name can be used again straight away.
+
+The account and backfill commands, and the agent's account and backfill tools, accept either. If
+one account's name is another account's id, the name wins there; the gateway methods prefer the
+id. Filters on stored mail (`inbox list --account`, the `accountId` of `inbox.list`) and owner
+bindings take the id.
+
+What ties an account to a mailbox is the Microsoft **tenant id plus user object id** from the
+sign-in, never the name or the address.
 
 The row holds the tenant id and user object id read from the sign-in `id_token`, the client
 id, the username, the account state, the last failure reason, the last-verified time and the
 token set, sealed with AES-256-GCM. The owning person is stored in the inbox owner bindings:
-adding an account writes the binding for both `ms365:<slot>` and `ms365-calendar:<slot>`
-before any mail is ingested. The owner must be a configured identity (`session.identityLinks`
+adding an account writes the binding for both `ms365:<id>` and `ms365-calendar:<id>`
+before any mail is ingested. Once the account is signed in, and at each gateway start, the same
+bindings are added to `inbox.owners` in the config, which Relationships reads. An entry you
+already have there is left alone, and one you removed with `inbox owners
+unbind` stays removed. The owner must be a configured identity (`session.identityLinks`
 key, matched case-insensitively and stored in its configured case); an unknown owner is
 refused with `unknown-owner`.
 
@@ -153,10 +168,11 @@ admin (operator) connection when driven by the gateway methods or CLI.
 
   ```bash
   wednesdayai inbox ms365 accounts list
-  wednesdayai inbox ms365 accounts add work --owner <person>
-  wednesdayai inbox ms365 accounts signin work
-  wednesdayai inbox ms365 accounts status work
-  wednesdayai inbox ms365 accounts remove work
+  wednesdayai inbox ms365 accounts add Work --owner <person>
+  wednesdayai inbox ms365 accounts signin Work
+  wednesdayai inbox ms365 accounts status Work
+  wednesdayai inbox ms365 accounts update Work --name "Work mail" --owner <person>
+  wednesdayai inbox ms365 accounts remove "Work mail"
   ```
 
   `add` and `signin` print the URL and code, then poll the account status every 5 seconds
@@ -164,33 +180,47 @@ admin (operator) connection when driven by the gateway methods or CLI.
   `--json`. See [`ms365 accounts`](/next/reference/commands/inbox#ms365-accounts).
 
 - **Control UI.** Open **Channels**. In the **Microsoft 365 inbox** panel, choose **Add
-  account**, give it a name (the slot label) and choose whose mail it is, then follow the
-  sign-in code. The panel lists every account with its address, state, last sign-in check and
-  failure reason, and has **Sign in** (**Sign in again** once signed in) and **Remove** per
-  row. It needs an operator connection with `operator.admin`. A delegated account moved over
+  account**, give it a name and choose whose mail it is, then follow the sign-in code. The
+  panel lists every account with its name, address, owner, state, last sign-in check and
+  failure reason, and has **Edit** (name and owner), **Sign in** (**Sign in again** once
+  signed in) and **Remove** per row. After a first sign-in it asks how much older mail to
+  bring in, shows the import as it runs, and has **Stop**. It needs an operator connection with `operator.admin`. A delegated account moved over
   from the older single-account setup shows **Address not recorded** until it signs in again,
   because the address is stored at sign-in.
 
 A device code expires after about 15 minutes; start again after that. One sign-in runs per
-account at a time (a second start for the same slot returns the pending code); different
+account at a time (a second start for the same account returns the pending code); different
 accounts can have pending codes at the same time.
 
 After the code is accepted, the account is verified with one Graph call
 (`GET /me/mailFolders/inbox?$select=id`) before it starts syncing. On success the account is
 `active`, a nudge confirms the sign-in, and new mail syncs within 6 minutes. Older mail is
-imported only on request: `wednesdayai inbox backfill --source ms365 --account <slot>`.
-A re-added or re-consented account that already has a stored identity must sign in as the
-same identity and reach the same mailbox; otherwise the sign-in is refused (`duplicate-account`
-or `account-mismatch`).
+imported only on request: from the Channels page, or with
+`wednesdayai inbox backfill --source ms365 --account <account>`.
+An account that has reached its mailbox keeps that identity: signing in again must use the same
+identity and reach the same mailbox, otherwise the sign-in is refused (`account-mismatch`).
+Signing in to a new account with an address that is already connected is refused as
+`duplicate-account`; sign in again on the same account with the right address.
 
 In app-only mode, `signin` runs no device code: it re-verifies the configured mailbox with
 the configured client secret (so fixing `inbox.ms365.clientSecret` plus a `signin`, or a
 gateway restart, recovers the account).
 
 Removing an account stops its syncing, deletes its stored sign-in and best-effort deletes
-its Graph subscriptions. Mail already ingested, its threads and its owner bindings are kept;
-the slot can be re-added later, but only by signing in as the same identity and reaching the
-same mailbox.
+its Graph subscriptions. Mail already ingested, its threads and its owner bindings are kept,
+and the name is free for another account.
+
+To bring a removed mailbox back, add an account under any name and sign in with the same
+address. When the sign-in reaches the same mailbox as the same Microsoft user (tenant id and
+user object id), the account gets its old id back, and its stored mail, calendar and cursors
+return with it under the new name. Its old owner bindings stay as they were; if the operator had
+unbound it, it goes to the owner of the new account. An account removed before its mailbox was
+ever verified has no mailbox on record, so its mail does not come back this way. The outcome
+says so (`restored`, "Welcome back" on the Channels page). Two cases are refused:
+
+- `owner-mismatch`: the stored mail belongs to another person. Change the new account's owner to
+  that person, then sign in again.
+- `duplicate-account`: the mailbox is already connected in another account.
 
 ### Account states
 
@@ -213,17 +243,18 @@ expiry.
 A failed account stops polling and surfaces its reason through the tool result, the account
 notice and one agent nudge. `failureReason` is one of:
 
-| Reason                        | Meaning                                                                                            | Recovery                                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `refresh-rejected`            | Microsoft rejected the refresh token (`invalid_grant`).                                            | Sign in again.                                                          |
-| `consent-revoked`             | Consent was withdrawn (AADSTS 65001).                                                              | Sign in again and re-consent.                                           |
-| `interaction-required`        | Entra wants a fresh interactive round (AADSTS 50076, 50079 or `interaction_required`).             | Sign in again; a fresh device code resolves it.                         |
-| `auth-errors`                 | Three consecutive Graph 401s, after one forced refresh-and-retry.                                  | Sign in again.                                                          |
-| `mailbox-unavailable`         | The verification call returned 403 or 404 (for example the mailbox is not enabled for Graph REST). | Check the mailbox licence and REST enablement, then sign in again.      |
-| `account-mismatch`            | The credentials now reach a different mailbox than the stored fingerprint.                         | Remove the account, then add it again under a (new) slot.               |
-| `duplicate-account`           | The same Entra identity is already bound to another slot.                                          | Use the existing slot instead.                                          |
-| `token-unreadable`            | The stored token cannot be decrypted (key changed, or the ciphertext does not match).              | Sign in again.                                                          |
-| `client-credentials-rejected` | App-only client secret rejected (`invalid_client`).                                                | Fix `inbox.ms365.clientSecret`, then `signin` (or restart the gateway). |
+| Reason                        | Meaning                                                                                            | Recovery                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `refresh-rejected`            | Microsoft rejected the refresh token (`invalid_grant`).                                            | Sign in again.                                                           |
+| `consent-revoked`             | Consent was withdrawn (AADSTS 65001).                                                              | Sign in again and re-consent.                                            |
+| `interaction-required`        | Entra wants a fresh interactive round (AADSTS 50076, 50079 or `interaction_required`).             | Sign in again; a fresh device code resolves it.                          |
+| `auth-errors`                 | Three consecutive Graph 401s, after one forced refresh-and-retry.                                  | Sign in again.                                                           |
+| `mailbox-unavailable`         | The verification call returned 403 or 404 (for example the mailbox is not enabled for Graph REST). | Check the mailbox licence and REST enablement, then sign in again.       |
+| `account-mismatch`            | The credentials now reach a different mailbox than the stored fingerprint.                         | Remove the account, then add it again.                                   |
+| `duplicate-account`           | The same mailbox is already connected in another account (`duplicateOf` in the account view).      | Sign in with a different address, or use the existing account.           |
+| `owner-mismatch`              | This mailbox was connected before, and its stored mail belongs to another person.                  | Change the owner to that person (`accounts update`), then sign in again. |
+| `token-unreadable`            | The stored token cannot be decrypted (key changed, or the ciphertext does not match).              | Sign in again.                                                           |
+| `client-credentials-rejected` | App-only client secret rejected (`invalid_client`).                                                | Fix `inbox.ms365.clientSecret`, then `signin` (or restart the gateway).  |
 
 The failure detail carries the OAuth error and the first AADSTS error code, never token or
 address text. Transient token-endpoint problems (5xx, throttling, network) change no state;
@@ -252,7 +283,7 @@ The `reason` field maps from the account state: `ms365-needs-signin` for `regist
 `needs-reauth`, `ms365-account-not-ready` for `pending-signin` and `verifying` (sign-in in
 progress; check with `status`), `ms365-account-removed` for `removing` and `removed`
 (the result points at `add`), `ms365-gateway-not-running` when the manager is not running,
-and `ms365-account-unknown` for an unknown slot (the result points at `list`).
+and `ms365-account-unknown` for an unknown account (the result points at `list`).
 
 Store-only tools (`inbox.list`, `inbox.list_unread`, `inbox.search`, stored-body
 `inbox.read`, `inbox.calendar.list`, `inbox.calendar.read`) attach an `accountNotices` array
@@ -289,7 +320,7 @@ If the nudge is denied or cannot be queued, a warning records the reason.
 A deployment that configured the single legacy mailbox keeps everything on first start
 after this feature lands:
 
-- The mailbox becomes an account row named by the legacy id — `inbox.ms365.mailbox` when
+- The mailbox becomes an account whose id and first name are the legacy id — `inbox.ms365.mailbox` when
   set, otherwise `default` — so item ids, cursors and owner bindings are untouched.
 - Delta and subscription cursors are renamed to the account-scoped forms
   (`ms365-delta:<account>:<folder>`, `ms365-subscriptions:<account>`) in the same
@@ -321,7 +352,7 @@ manager).
 Generic steps, with no tenant or account values:
 
 1. Deploy the new build. The gateway log shows the import line above.
-2. Run `wednesdayai inbox ms365 accounts list`; the legacy slot shows `active`.
+2. Run `wednesdayai inbox ms365 accounts list`; the legacy account shows `active`.
 3. Check the stored item count for the account: unchanged, plus new mail.
 4. To add accounts in other tenants, switch the Entra app registration to **multi-tenant**
    (and add personal accounts to the audience if wanted), then set the authority:
@@ -383,7 +414,7 @@ the folder's first page, so a retry after a failed first page keeps it. Mail rec
 that point on reaches the live ingest, so a first sync never floods consumers with push
 alerts, classification or nudges for old messages. Mail that
 already exists in the mailbox is imported separately with
-`wednesdayai inbox backfill --source ms365 --account <slot>`, which never fans out as live
+`wednesdayai inbox backfill --source ms365 --account <account>`, which never fans out as live
 signal. When the baseline completes, the log records it:
 
 ```text
@@ -444,13 +475,19 @@ source runs delta-poll-only.
 
 ## Backfill
 
-`wednesdayai inbox backfill --source ms365 [--account <slot>] [--since <iso>] [--all]` pulls
+The Channels page starts an import for one account and shows it while it runs. It uses the
+gateway methods `inbox.backfill.start`, `inbox.backfill.list` and `inbox.backfill.stop`, which
+need an operator connection. A run lives in the gateway's memory, so a gateway restart ends it;
+start it again and messages already stored are not added twice. An import of everything resumes
+from its last checkpoint; one with a start date begins again.
+
+`wednesdayai inbox backfill --source ms365 [--account <account>] [--since <iso>] [--all]` pulls
 mailbox history into the inbox store with the manual, resumable, per-page checkpointed
 contract described in [Inbox API](https://docs.wednesdayai.dev/developers/reference/inbox-api#backfill). The ms365-specific
 behavior:
 
-- **Accounts** — `--account <slot>` selects one account; without it every `active` account
-  is walked. A slot that is not `active` ends the run at once with a typed needs-sign-in
+- **Accounts** — `--account <account>` selects one account by name or id; without it every
+  `active` account is walked. An account that is not `active` ends the run at once with a typed needs-sign-in
   error naming the account and the sign-in options; a rejected refresh in the CLI process is
   recorded on the account row, and the gateway nudge follows within one reconcile pass.
 - **Folder coverage** — the walk covers **Inbox** and then **Sent Items** — the same
@@ -486,8 +523,8 @@ simply not a registered backfill source.
 ## Verify
 
 - `wednesdayai inbox ms365 accounts list` shows each account `active` with a recent
-  `lastVerifiedAt`; `status <slot>` names a failure reason when one is signed out.
-- `inbox.list` / `inbox.search` return ms365 items per account (`ms365:<slot>:<message id>`)
+  `lastVerifiedAt`; `status <account>` names a failure reason when one is signed out.
+- `inbox.list` / `inbox.search` return ms365 items per account (`ms365:<id>:<message id>`)
   alongside other sources.
 - After a migration, the gateway log shows the import line and the legacy token file is gone.
 - On first sync, the delta poll logs
