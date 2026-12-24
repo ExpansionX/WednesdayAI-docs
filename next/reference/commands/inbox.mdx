@@ -28,7 +28,7 @@ wednesdayai inbox classifications [--since <when>] [--source <source>] [--accoun
 wednesdayai inbox correct <id> <category>
 wednesdayai inbox presets revert --migration <id>
 wednesdayai inbox prefilter-score [--source <source>] [--since <iso>] [--min-precision <ratio>] [--min-support <n>] [--json]
-wednesdayai inbox ms365 accounts list|add <account> --owner <person>|signin <account>|status [<account>]|remove <account> [--json]
+wednesdayai inbox ms365 accounts list|add <name> --owner <person>|signin <account>|status [<account>]|update <account> [--name <name>] [--owner <person>]|remove <account> [--json]
 wednesdayai inbox backfill --source <source> [--account <id>] [--since <iso> | --all | --convert]
 wednesdayai inbox owners list [--json]
 wednesdayai inbox owners bind <identity> <source:accountId>...
@@ -77,27 +77,30 @@ line to stderr with no stack trace and exits with status 1 (for example,
 
 ```bash
 wednesdayai inbox ms365 accounts list [--json]
-wednesdayai inbox ms365 accounts add <account> --owner <person> [--json]
+wednesdayai inbox ms365 accounts add <name> --owner <person> [--json]
 wednesdayai inbox ms365 accounts signin <account> [--json]
 wednesdayai inbox ms365 accounts status [<account>] [--json]
+wednesdayai inbox ms365 accounts update <account> [--name <name>] [--owner <person>] [--json]
 wednesdayai inbox ms365 accounts remove <account> [--json]
 ```
 
-Manages the Microsoft 365 accounts of this deployment: several mailboxes, one slot label
-each, stored in the inbox database. `<account>` is a slot label — lowercase letters, digits
-and hyphen, at most 32 characters, starting with a letter or digit. See
+Manages the Microsoft 365 accounts of this deployment: several mailboxes, stored in the inbox
+database. `<account>` is an account's name (upper and lower case count as the same) or its id;
+a name wins. Names are 1 to 40 characters on one line; quote a name with spaces. The id never
+changes, and it is what `owners bind ms365:<id>` takes. See
 [Microsoft 365 inbox source](/next/build/reference/inbox-ms365#4-add-sign-in-and-remove-accounts) for
 the Entra app setup and the account model. These commands talk to the **running gateway**
 (unlike `list` and `correct`, which read the store directly); start the gateway first.
 
-- `list` renders one row per account with five columns: account (slot label), state,
-  username, owner and failure reason. Without an argument, `status` prints the same table.
-- `add` registers a new slot and starts its device-code sign-in. `--owner` names the person
+- `list` renders one row per account with six columns: name, state, username, owner,
+  failure reason and id. Without an argument, `status` prints the same table.
+- `add` registers a new account under `<name>` and starts its device-code sign-in. `--owner` names the person
   the account belongs to (an existing identity name, as with `owners bind`). The name is
   matched case-insensitively and stored as the configured identity key; an unknown name is
   refused with `unknown-owner` and nothing is written. The owner binding for mail and
-  calendar is written with the account, before any mail is ingested.
-- `signin` starts (or restarts) the device-code sign-in for the slot. It prints the
+  calendar is written with the account, before any mail is ingested. If the mailbox was
+  connected before, its stored mail comes back and the command says so.
+- `signin` starts (or restarts) the device-code sign-in for the account. It prints the
   verification URL and the code, then polls the account status every 5 seconds until the
   account is `active`, signed out again, or the code expired. Ctrl-C ends the polling
   without affecting the sign-in. A re-consent of an already signed-in account (for example
@@ -107,11 +110,15 @@ the Entra app setup and the account model. These commands talk to the **running 
   document — the call's outcome, including the device code — and the command then waits
   silently for the same end state. Without `--json`, an already-pending sign-in whose code
   has arrived is not a refusal: the command prints that code and polls as above.
-- `status <account>` reports one account. The rendered table shows the same five columns
+- `status <account>` reports one account. The rendered table shows the same six columns
   as `list` — the pending device-code URL, code and expiry are NOT printed there; use
   `status <account> --json` to read them from the view's `pendingSignin` field.
-- `remove` stops syncing the slot and deletes its stored sign-in. Mail already ingested is
-  kept, and the slot can be re-added later by signing in as the same identity.
+- `update <account>` changes the name, the owner, or both. Mail stays where it is; a new
+  owner sees the account's mail and calendar from then on, and the previous owner no longer
+  does. A name in use is refused with `account-exists`.
+- `remove` stops syncing the account and deletes its stored sign-in. Mail already ingested is
+  kept and the name can be used again. Adding the same mailbox later, under any name, brings
+  its mail back.
 
 `add` and `signin` require the `inbox.ms365.clientId` config key. In app-only mode, `signin`
 runs no device code: it re-verifies the configured mailbox with the configured client
