@@ -301,7 +301,7 @@ read or write groups later are refused until they are allowlisted.
   `questions.list` and `questions.get` joined with the question lifecycle (ADR 2657): the web
   client's question cards read the lifecycle; row filtering against `directedTo` is
   handler-guarded. See [Questions](#questions-adr-2657).
-  `canvas.spaces.list`, `canvas.list` and `canvas.get` joined with ADR 3599: each answers only for
+  `canvas.spaces.list`, `canvas.list`, `canvas.get` and `canvas.calendars.list` joined with ADR 3599: each answers only for
   the connection's own person. See [Canvases kept in Spaces](#canvases-kept-in-spaces).
 - `operator.sessions.write`: `chat.send`, `chat.surfaces.pin`, `chat.surfaces.remove`, `chat.abort`, `sessions.create`, `sessions.steer`,
   `sessions.abort`, `sessions.runs.cancel`, `sessions.runs.continue`, `sessions.patch`,
@@ -309,7 +309,7 @@ read or write groups later are refused until they are allowlisted.
   `talk.session.close`, `talk.session.cancelTurn`, `talk.session.mark`,
   `talk.session.bargeIn`, `talk.session.update`, `identity.link.claim`, `identity.logout`,
   `identity.devices.remove`, `questions.answer`, `questions.supersede`, `canvas.item.mark`,
-  `canvas.item.hide`, `canvas.undo`, `canvas.keep`, `canvas.archive` and `canvas.refresh`
+  `canvas.item.hide`, `canvas.item.calendar`, `canvas.undo`, `canvas.keep`, `canvas.archive` and `canvas.refresh`
   (ADR 3599, for the connection's own person only). `chat.surfaces.pin`
   and `chat.surfaces.remove` joined with ADR 0106 (assistant UI surfaces): each flips one display
   flag on a surface the session already owns.
@@ -526,7 +526,12 @@ With `operator.sessions.read`:
 - `canvas.list` with `{spaceId?, archived?}` answers `{canvases}`: titles, item and unread counts, and
   the last refresh.
 - `canvas.get` with `{canvasId, hidden?}` answers the canvas and its items. `hidden: true` answers the
-  discarded items instead.
+  discarded items instead. When an item's `place` has a position, `home` says whether the caller's
+  own `profile.home` could be used (`ok`, `unset`, `not-found` or `unavailable`), and with `ok` each
+  such item has `distanceKm`, whole kilometres in a straight line. Other people get their own.
+  `inCalendar` lists the days of an item that the caller has added to their calendar.
+- `canvas.calendars.list` answers `{calendars: [{id, name, state}], lastUsed?}`, the calendars the
+  caller can add items to. `state: "sign-in"` means that its account must be signed in again first.
 
 With `operator.sessions.write`:
 
@@ -534,6 +539,12 @@ With `operator.sessions.write`:
   caller's own view.
 - `canvas.item.hide` with `{canvasId, key, reason}` (`discard` or `not-for-us`) hides an item for
   everyone in the Space and answers a `changeId`.
+- `canvas.item.calendar` with `{canvasId, key, day?, calendar?}` adds a dated item to the caller's own
+  calendar and answers `{day, calendarName}`. Being able to read the canvas is enough. `day`
+  (`YYYY-MM-DD`) is needed when the item lasts several days, and `calendar` when the caller has
+  several. The same item and day is added once, however often it is sent. An item without a start time
+  becomes a whole-day event, and one without an end lasts an hour. It answers `canvas-conflict`, with
+  a message for the person, when no calendar is connected or the account must be signed in again.
 - `canvas.archive` with `{canvasId, archived}` puts a canvas away or brings it back.
 - `canvas.undo` with `{changeId}` takes a change back. It answers `canvas-conflict` when a later change
   to the same thing would be lost.
@@ -548,8 +559,10 @@ With `operator.admin`, for background jobs:
   The first write needs a `title` and makes the canvas. An item with a `key` that exists is updated; a
   hidden one stays hidden. An item leaves the list after its `showUntil` day (`YYYY-MM-DD`), or after
   the end of its `when`; it stays stored. `status` is `ok`, `failed` (keeps the items and shows `note`) or `check`
-  (writes nothing). The answer holds the canvas's `instructions`, any `refreshRequestedAt`, and the
-  newest `hidden` items.
+  (writes nothing to the canvas). The answer holds the canvas's `instructions`, any `refreshRequestedAt`, and the
+  newest `hidden` items. `check` also answers `home` (`{lat, lng}`) when the named person has set one,
+  for a job that leaves out what is too far away. That can look the home up again when the kept
+  position is over 30 days old. `home` is private: a job must not log or print the answer.
 
 Refusals are `INVALID_REQUEST` with `details.reason`: `canvas-not-found` (also for a Space the person
 can't open), `canvas-read-only`, `canvas-invalid-input`, `canvas-conflict`, `canvas-person-required`
@@ -2184,11 +2197,17 @@ connection with no person (an admin link, an unlinked device) is refused.
   | `profile.displayName`        | string (1-64 chars) or `null`                                                    | `null`      |
   | `profile.mobile`             | phone number (3-32 chars: digits, spaces, `()-`, optional leading `+`) or `null` | `null`      |
   | `profile.aboutMe`            | string (1-1000 chars) or `null`                                                  | `null`      |
+  | `profile.home`               | string (2-200 chars) or `null`                                                   | `null`      |
 
   `profile.mobile` and `profile.aboutMe` are the person's own My account › About you fields; the
   email shown there comes from their sign-in identity and is not a setting. In the person's own
   user-started direct chats, their name and About me open the prompt's People section, quoted line
   by line; the mobile number never reaches a prompt.
+
+  `profile.home` is an address, or just a suburb. With a maps key (`tools.maps.apiKey`), the gateway
+  looks up its position and keeps it in a row that `user.settings.*` refuses. `canvas.get` uses it to
+  answer distances. Neither ever reaches a prompt or another person's client. The one way to read a
+  position is `canvas.items.sync` with `status: "check"`, which needs `operator.admin`.
 
   `NavLayout` is `{v: 1, order: string[] | null, hidden: string[], pinned?: string[],
 accepted: string[]}` (#2660). Each list holds unique ids. `null` means the person never
