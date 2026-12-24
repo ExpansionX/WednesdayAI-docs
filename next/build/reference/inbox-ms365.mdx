@@ -184,7 +184,7 @@ admin (operator) connection when driven by the gateway methods or CLI.
   panel lists every account with its name, address, owner, state, last sign-in check and
   failure reason, and has **Edit** (name and owner), **Sign in** (**Sign in again** once
   signed in) and **Remove** per row. After a first sign-in it asks how much older mail to
-  bring in, shows the import as it runs, and has **Stop**. It needs an operator connection with `operator.admin`. A delegated account moved over
+  bring in, shows how far the import is, and has **Stop**. It needs an operator connection with `operator.admin`. A delegated account moved over
   from the older single-account setup shows **Address not recorded** until it signs in again,
   because the address is stored at sign-in.
 
@@ -481,6 +481,13 @@ need an operator connection. A run lives in the gateway's memory, so a gateway r
 start it again and messages already stored are not added twice. An import of everything resumes
 from its last checkpoint; one with a start date begins again.
 
+While it runs, the page shows how many messages have passed out of the total. For **Everything**
+the total is the item count Microsoft keeps for each folder in the walk. For a limited range it is
+Microsoft's count of the messages in that range (`$count` with the same date filter), which can be
+slightly off, so the page says "about". The total is read once when the run starts. The page shows
+only the messages so far when Microsoft gives no count, when more messages arrive than the total
+said, or when the run resumes one that was started by an earlier version.
+
 `wednesdayai inbox backfill --source ms365 [--account <account>] [--since <iso>] [--all]` pulls
 mailbox history into the inbox store with the manual, resumable, per-page checkpointed
 contract described in [Inbox API](https://docs.wednesdayai.dev/developers/reference/inbox-api#backfill). The ms365-specific
@@ -490,20 +497,27 @@ behavior:
   `active` account is walked. An account that is not `active` ends the run at once with a typed needs-sign-in
   error naming the account and the sign-in options; a rejected refresh in the CLI process is
   recorded on the account row, and the gateway nudge follows within one reconcile pass.
-- **Folder coverage** — the walk covers **Inbox** and then **Sent Items** — the same
-  folder set the **delta poll** covers. That parity holds for delta polling only: with
-  delegated auth and `notificationUrl` configured, the live change-notification
-  subscription targets the wholesale `me/messages` resource and verified notifications
-  ingest without a folder filter, so Archive-only mail can be ingested live even though
-  backfill never walks it.
+- **Folder coverage** — the walk covers **Inbox**, then **Sent Items**, then every other mail
+  folder, Archive and subfolders included. It leaves out Junk Email, Deleted Items, Drafts,
+  Outbox, Conversation History (Skype chats) and Sync Issues, with everything inside them.
+  Hidden folders and the separate online archive mailbox are not listed by Microsoft and are
+  not imported. Mail from outside the Inbox arrives as archived. In the other folders, a message counts as
+  sent when it comes from the sign-in address or an address seen in the newest 100 messages of
+  Sent Items. An address you
+  "send as" counts too, so mail that person sent you and you filed in a folder arrives as sent.
+- **Live coverage is narrower** — the **delta poll** covers Inbox and Sent Items only, so new
+  mail that a rule files straight into another folder arrives with the next import. With
+  delegated auth and `notificationUrl` configured, the change-notification subscription
+  targets the wholesale `me/messages` resource and ingests from any folder.
 - **Paging** — Graph list pages of `$top=100`, ordered by `receivedDateTime desc`, paged
   by the response's `@odata.nextLink` (which embeds the `$skiptoken`) and replayed
   verbatim — never re-assembled. With `--since`, the first page of each folder adds a
   server-side `$filter=receivedDateTime ge <since>`; a client-side timestamp guard under
   that filter drops anything older that a `$skiptoken` boundary still returns.
 - **Checkpoints** — the opaque resume position is JSON
-  `{"f":<folder index>,"link":<nextLink|null>}` in the account-scoped `backfill:<account>`
-  cursor row: the walk exhausts Inbox, advances to Sent Items, then reports done.
+  `{"f":<0 Inbox | 1 Sent Items | folder id>,"link":<nextLink|null>}` in the account-scoped
+  `backfill:<account>` cursor row. The other folders are walked in id order, so a resumed run
+  finds its place even if folders were added or deleted.
 - **Throttling and sign-in**: pages use the same per-account Graph client rules as the live
   delta poll. The client retries once after a `Retry-After` of up to 30 s. A longer wait
   ends the run with a typed throttling error and pauses that client until the window passes.
