@@ -387,7 +387,7 @@ unaffected. With a single-tenant app, new sign-ins only work against the app hom
 
 ## Polling backoff
 
-Each active account polls its folders every 6 minutes. After a failed pass (Graph 5xx,
+Each active account polls every mail folder every 6 minutes. After a failed pass (Graph 5xx,
 network, token endpoint) that account waits longer before the next attempt. The wait doubles
 from 15 minutes up to a cap of 2 hours, with some randomness so attempts do not line up, and
 is never shorter than a Graph `Retry-After`. These waits are minimum cooldowns: the next
@@ -424,6 +424,29 @@ ms365 delta baseline established; existing mail is not imported (run: openclaw i
 If Graph later resets the folder's sync state, the next round resyncs deletion-free and
 re-ingests only mail received since the last sync point minus 10 minutes.
 
+## Junk, drafts and deleted mail
+
+Mail from every folder is stored, and it is never removed when it goes from the mailbox. Three
+kinds are set aside, with everything in the folders inside them:
+
+| Outlook folder    | `folder` on the item | In lists, unread counts, sorting and alerts | Agent search       |
+| ----------------- | -------------------- | ------------------------------------------- | ------------------ |
+| Junk Email        | `junk`               | no                                          | only `includeJunk` |
+| Drafts and Outbox | `drafts`             | no                                          | yes                |
+| Deleted Items     | `deleted`            | no                                          | yes                |
+
+- A message that moves between folders keeps its row, and its `folder` follows. Moving it out of
+  Junk Email or Deleted Items puts it back where it was.
+- One draft is one row. Each edit replaces the text, and older wordings are not kept. A draft that
+  is sent becomes the sent message, or, if Outlook gives the sent copy a new id, the draft drops out of
+  search and the sent copy is found.
+- Junk and drafts offer no `reply`.
+- Mail that is gone from the mailbox altogether is marked `deleted: true`; see
+  [Retention and deletion](/next/build/reference/inbox-api#retention-and-deletion).
+
+When a whole folder is deleted in Outlook, Microsoft does not report its messages one by one. They
+stay here with the folder they had until an import finds them again in Deleted Items.
+
 ## Change notifications (webhook route)
 
 When `inbox.ms365.notificationUrl` is set, the source registers the Graph notification
@@ -449,7 +472,11 @@ each notification entry is dispatched to the account that owns its subscription 
   cursor rows so restarts resume without duplicates. A 409 on create (lost create
   response) is recovered by adopting the ownership-verified existing subscription, never
   by creating a duplicate.
-- **Delta fallback** — each folder of each account is polled in slim paged rounds: delta
+- **Delta fallback** — every folder of each account is polled in slim paged rounds: Inbox and Sent
+  Items first, then every other folder. The folder list is read again on each poll, so a new
+  folder is picked up (its first round is a baseline) and a folder that was deleted is passed over.
+  Mail that is new here and found in one of the other folders raises no alert, because it can be
+  old mail that was just filed. Delta
   requests select `isRead,categories,parentFolderId,receivedDateTime` and carry
   `Prefer: odata.maxpagesize=100`, and one page is fetched per request. Every page commits its
   checkpoint to the account-scoped cursor row as JSON
@@ -466,7 +493,8 @@ each notification entry is dispatched to the account that owns its subscription 
   40X `syncStateNotFound`/`resyncRequired`) restarts the folder once as a deletion-free resync
   that re-ingests only mail received since the last sync point minus 10 minutes (legacy bare
   cursors take the full deletion-free resync). Folders fail independently. An ordinary error
-  on one folder does not block the others, and it still arms the polling cooldown. A
+  on one folder does not block the others. On Inbox or Sent Items it also arms the polling cooldown;
+  any other folder is tried again on the next poll. A
   signed-out or throttled account stops its own pass at once, because the sign-in gate and
   the throttle window own those cases; a signed-out skip does not arm the cooldown.
 
@@ -518,17 +546,17 @@ behavior:
   error naming the account and the sign-in options; a rejected refresh in the CLI process is
   recorded on the account row, and the gateway nudge follows within one reconcile pass.
 - **Folder coverage** — the walk covers **Inbox**, then **Sent Items**, then every other mail
-  folder, Archive and subfolders included. It leaves out Junk Email, Deleted Items, Drafts,
-  Outbox, Conversation History (Skype chats) and Sync Issues, with everything inside them.
+  folder: Archive, Junk Email, Deleted Items, Drafts and all subfolders included. Junk, drafts and
+  deleted mail arrive [marked as such](#junk-drafts-and-deleted-mail). An import made before these
+  were covered needs one more run for everything to bring them in.
   Hidden folders and the separate online archive mailbox are not listed by Microsoft and are
   not imported. Mail from outside the Inbox arrives as archived. In the other folders, a message counts as
   sent when it comes from the sign-in address or an address seen in the newest 100 messages of
   Sent Items. An address you
   "send as" counts too, so mail that person sent you and you filed in a folder arrives as sent.
-- **Live coverage is narrower** — the **delta poll** covers Inbox and Sent Items only, so new
-  mail that a rule files straight into another folder arrives with the next import. With
-  delegated auth and `notificationUrl` configured, the change-notification subscription
-  targets the wholesale `me/messages` resource and ingests from any folder.
+- **Live coverage** — the delta poll covers the same folders. With delegated auth and
+  `notificationUrl` configured, the change-notification subscription targets the wholesale
+  `me/messages` resource, so mail in any folder arrives at once.
 - **Paging** — Graph list pages of `$top=100`, ordered by `receivedDateTime desc`, paged
   by the response's `@odata.nextLink` (which embeds the `$skiptoken`) and replayed
   verbatim — never re-assembled. With `--since`, the first page of each folder adds a
