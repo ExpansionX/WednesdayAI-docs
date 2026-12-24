@@ -280,13 +280,13 @@ read or write groups later are refused until they are allowlisted.
   `agent.identity.get`, `sessions.list`, `sessions.describe`, `sessions.compaction.list`,
   `sessions.resolve`, `sessions.subscribe`, `sessions.direct`, `chat.history`,
   `identity.self`, `device.self`, `chat.surfaces.list`,
-  `chat.surfaces.get`, `sessions.runs.list`,
+  `chat.surfaces.get`, `chat.surfaces.media`, `sessions.runs.list`,
   `sessions.runs.get`, `sessions.runs.events`, `tasks.runs.list`, `tasks.runs.get`,
   `tasks.runs.events`, `talk.catalog`, `tts.readAloud.status`. `talk.catalog` joined the list with
   ADR 0086 (cascaded voice admission) so a narrow client can render Dictate/Voice as available or
   disabled; it reports provider/gate state only, never a secret. `tts.readAloud.status` joined with
   ADR 0102 (read aloud): it reports the read-aloud gate and `maxTextLength` for the requested agent,
-  never a secret. `chat.surfaces.list` and `chat.surfaces.get` joined with ADR 0106 (assistant UI
+  never a secret. `chat.surfaces.list`, `chat.surfaces.get` and `chat.surfaces.media` joined with ADR 0106 (assistant UI
   surfaces): they read the session's assistant-composed surfaces for the web client's Canvas
   panel. The `ui-surfaces` plugin seam answers `enabled: false` when the plugin is off, so
   admission is unconditional; the methods report the plugin's state rather than the absence of the
@@ -300,15 +300,15 @@ read or write groups later are refused until they are allowlisted.
   `questions.list` and `questions.get` joined with the question lifecycle (ADR 2657): the web
   client's question cards read the lifecycle; row filtering against `directedTo` is
   handler-guarded. See [Questions](#questions-adr-2657).
-- `operator.sessions.write`: `chat.send`, `chat.surfaces.pin`, `chat.abort`, `sessions.create`, `sessions.steer`,
+- `operator.sessions.write`: `chat.send`, `chat.surfaces.pin`, `chat.surfaces.remove`, `chat.abort`, `sessions.create`, `sessions.steer`,
   `sessions.abort`, `sessions.runs.cancel`, `sessions.runs.continue`, `sessions.patch`,
   `sessions.title.prepare`, `talk.session.create`, `talk.session.appendAudio`,
   `talk.session.close`, `talk.session.cancelTurn`, `talk.session.mark`,
   `talk.session.bargeIn`, `talk.session.update`, `identity.link.claim`, `identity.logout`,
   `identity.devices.remove`, `questions.answer` and `questions.supersede`. `chat.surfaces.pin`
-  joined with ADR 0106 (assistant UI surfaces): it is
-  the one surfaces write, flipping the pinned boolean on a surface the session already owns.
-  Submitting a form or choice is not this method - it is a `chat.send` with a `uiAction` param,
+  and `chat.surfaces.remove` joined with ADR 0106 (assistant UI surfaces): each flips one display
+  flag on a surface the session already owns.
+  Submitting a form or choice is neither method - it is a `chat.send` with a `uiAction` param,
   and the turn is command-inert (see [Assistant UI surfaces](#assistant-ui-surfaces)).
   `sessions.patch`/`sessions.title.prepare` joined with client-chat-v3 P2
   (ADR 0083): `sessions.patch` is field-guarded (below), and `sessions.title.prepare` needs no
@@ -440,7 +440,7 @@ Assistant-composed inline UI (ADR 0106) travels the same chat and session method
 event and a small method family. Everything lives behind the bundled `ui-surfaces` plugin
 ([docs/plugins/ui-surfaces.md](/next/build/plugins/ui-surfaces)); when the plugin is off, `chat.surfaces.list`
 answers `enabled: false` and the methods never surface a `show_ui` output;
-`chat.surfaces.get` and `chat.surfaces.pin` answer `UNAVAILABLE` with
+the other `chat.surfaces.*` methods answer `UNAVAILABLE` with
 `details.reason: "ui-surfaces-disabled"`.
 
 - `chat.surfaces.list` (`operator.sessions.read`) with `{sessionKey}` answers
@@ -456,6 +456,15 @@ answers `enabled: false` and the methods never surface a `show_ui` output;
 - `chat.surfaces.pin` (`operator.sessions.write`) with `{sessionKey, surfaceId, pinned}` flips the
   pinned boolean and answers `{ "ok": true, "surfaceId": "...", "pinned": <boolean> }`. Pinning is
   a display-only flag: it controls Canvas ordering, never session state.
+- `chat.surfaces.remove` (`operator.sessions.write`) with `{sessionKey, surfaceId, removed}` takes a
+  surface out of `chat.surfaces.list`, or puts it back, and answers `{ "surfaceId": "...", "removed": <boolean> }`.
+  Nothing is deleted: `chat.surfaces.get` still answers it, so the chat keeps showing it.
+- `chat.surfaces.media` (`operator.sessions.read`) with `{sessionKey, surfaceId, revision, mediaId}`
+  answers `{ "path": "/v2/media/t/<ticket>", "expiresAt": <epoch ms> }` for one file of a `Media` part.
+  `GET` or `HEAD` that path on the gateway's HTTP origin. The ticket is the permission: send no
+  token, and don't share or store the address. It lasts one hour and a gateway restart ends it, so ask
+  again when it answers 404. One `Range` is honoured, and `?download=1` saves the file. A file that is
+  gone answers `INVALID_REQUEST` with `details.reason: "surface-not-found"`.
 - `chat.send` accepts an optional `uiAction` param that submits a form or choice on a stored
   surface: `{ "surfaceId": "...", "revision": <int>, "actionId": "...", "data": {...} }`. The
   handler refuses a `message` body alongside the action (`ui-action-with-message`), a serialized
@@ -490,6 +499,7 @@ answers `enabled: false` and the methods never surface a `show_ui` output;
 - `connect.params.caps` decides what a run can show. `ui-surfaces` offers the `show_ui` tool to runs
   that the connection starts. `ui-visuals`, next to it, adds the `Diagram` and `Picture` parts.
   Send `ui-visuals` only if the client draws both: `Picture` names a file that the client ships.
+  `ui-media` offers the `show_media` tool: send it only if the client draws the `Media` part.
 - `connect.params.renderProfile` (optional, `"full"` | `"compact"` | `"hud"`) declares how much UI
   the client can show. With `"hud"`, a `show_ui` tool result is plain text of at most four lines
   plus at most two submit actions (see [ui-surfaces plugin](/next/build/plugins/ui-surfaces#render-profiles)).

@@ -1,5 +1,5 @@
 ---
-summary: "ui-surfaces plugin: the show_ui tool, the plugin-owned surface store, and the registerUiSurfaceProvider seam"
+summary: "ui-surfaces plugin: the show_ui and show_media tools, the plugin-owned surface store, and the registerUiSurfaceProvider seam"
 read_when:
   - You want to know how the assistant UI plugin is put together
   - You are implementing another UiSurfaceProvider or reusing the seam
@@ -8,18 +8,20 @@ title: "ui-surfaces plugin"
 audience: developer
 sources:
   - extensions/ui-surfaces/index.ts
+  - extensions/ui-surfaces/src/media-files.ts
+  - extensions/ui-surfaces/src/media-tool.ts
   - extensions/ui-surfaces/src/provider.ts
   - extensions/ui-surfaces/src/store-factory.ts
   - extensions/ui-surfaces/src/tool.ts
   - packages/ui-contract/src/index.ts
   - src/plugins/registry.ts
-generated: 2026-12-23
+generated: 2026-12-24
 ---
 
 # ui-surfaces plugin
 
 The bundled `ui-surfaces` plugin (ADR 0106) gives the WednesdayAI web chat its assistant-composed
-UI: the `show_ui` agent tool, the plugin-owned store behind the `chat.surfaces.list|get|pin`
+UI: the `show_ui` and `show_media` agent tools, the plugin-owned store behind the `chat.surfaces.*`
 gateway methods, and the `UiSurfaceProvider` seam core reads. It is off by default (ADR 0034);
 enablement, the per-agent `tools.deny` opt-out and what end users see are covered from the
 operator side in [Web client hosting](/next/run/web/user-client#assistant-ui-and-canvas).
@@ -68,8 +70,19 @@ type UiSurfaceProvider = {
     | { ok: true; label: string; title: string; data: Record<string, unknown> }
     | { ok: false; reason: UiActionProviderRefusal }
   >;
+  setRemoved?(sessionId: string, surfaceId: string, removed: boolean): Promise<boolean>;
+  resolveMedia?(
+    sessionId: string,
+    surfaceId: string,
+    revision: number,
+    mediaId: string,
+  ): Promise<{ path: string; name: string; mime: string } | undefined>;
 };
 ```
+
+The last two are optional. Without them, `chat.surfaces.remove` and `chat.surfaces.media` answer
+`ui-surfaces-disabled`. `list` leaves out removed surfaces; `get` still returns them. `resolveMedia`
+answers only for a file which that revision lists. Core never sends its `path` to a client.
 
 `bindAction` is an **atomic consume**: it derives the submit schema for that revision
 (`deriveSubmitSchema`), strips unknown keys, validates the values, and consumes the revision in
@@ -190,6 +203,49 @@ A label holds up to 80 characters.
 A `Picture` is one of the ready-made pictures that ship with the web client, chosen by `picture`, with an
 optional caption in `label`. The names are `PICTURE_NAMES` in `packages/ui-contract/src/types.ts`. Any
 other name is refused.
+
+## The show_media tool
+
+`show_media` puts files in the reply and in Canvas:
+
+- `title` (1..80 chars).
+- `files` (1 to 12 paths). A relative path starts at the agent's workspace.
+- `surfaceId` (optional). Replaces the files of an earlier `show_media` with a new revision.
+
+It is offered when the run's connection has both the `ui-surfaces` and `ui-media` caps, the run has a
+session and a workspace, and the run is not sandboxed. `tools.deny: ["show_media"]` turns it off for one
+agent.
+
+A file must be in one of these folders, after symlinks are resolved:
+
+- the agent's workspace;
+- `<stateDir>/media`;
+- the preferred temp folder, unless the workspace is split per person;
+- a folder in `mediaRoots`.
+
+```json5
+{
+  plugins: {
+    entries: {
+      "ui-surfaces": {
+        enabled: true,
+        config: { mediaRoots: ["/srv/shared-media"] },
+      },
+    },
+  },
+}
+```
+
+Every agent that has the tool can show any file in a `mediaRoots` folder, so list only folders that
+everyone may see.
+
+The plugin copies each file (200 MB per call) to `<stateDir>/ui-surfaces/media/`, so a reply still plays
+after the original is gone. The copies are never deleted. The file's content decides its type.
+Pictures, video and audio play in place; every other type, SVG and HTML included, is a download.
+
+The stored part is `Media`, `{ files: [{ mediaId, kind, name, mime, bytes }] }`. Only the plugin writes
+it: `show_ui` refuses it. The client gets an address for each file from
+[`chat.surfaces.media`](/next/run/gateway/protocol#assistant-ui-surfaces).
 
 ## Results and refusals
 
