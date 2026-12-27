@@ -149,8 +149,9 @@ export default plugin;
   `senderE164`, `messageProvider`, `canonicalIdentity`, and `senderIsOwner`
 - `identitySource` — provenance of the resolved identity: `"sender"` (resolved
   from the live message sender), `"parent-session"` (inherited from the session
-  that spawned this run), or `"job-config"` (attributed by operator-configured
-  cron-job/heartbeat identity); absent when the run has no resolved identity
+  that spawned this run), `"job-config"` (attributed by operator-configured
+  cron-job/heartbeat identity), or `"own-task"` (a run a plugin started on a task that
+  person started); absent when the run has no resolved identity
   (plain system run), and also when a seam supplies `canonicalIdentity` without
   knowing its provenance — provenance is never guessed, so `identitySource`
   implies `canonicalIdentity` but not the reverse
@@ -438,6 +439,37 @@ shows only on devices with previews on, and the others keep the title "Wednesday
   | `not_started`       | The Gateway did not start the turn.                               |
 
   The Inbox plugin uses it to ask an assistant for a draft reply.
+
+- `api.runtime.sessions.runOwnTask({ agentId, person?, prompt, tools, timeoutMs, signal?, onSession?, onToolCallEnd? })`
+  runs `agentId` once on a task that `person` started, and resolves to
+  `{ ok: true, runId, sessionKey, text }` with the agent's final text. `person` is a
+  `session.identityLinks` key, and the run's `identitySource` is `"own-task"`. Leave `person` out
+  for a sealed run: the model gets only `prompt`, with no person, memory or workspace files, and
+  `tools` may name only `web_search` and `web_fetch`.
+  - `tools` lists the exact tool names the model gets. If one is missing the run fails before the
+    model is called. Groups and wildcards are refused.
+  - `onSession` gives the session key and run id before the run starts, so your tool factory can
+    return its tools for that session only. `onToolCallEnd` gives each finished tool call with its
+    arguments and result.
+  - The run itself isn't stored, no plugin hooks run, and diagnostics leave out its content. A listed
+    tool still does what it does, so `write` leaves a file. One run at a time for the whole Gateway.
+  - Keep web tools and private data in separate runs. Core does not check that for you.
+
+  It needs the `ownTaskRuns` grant (see [Configuration reference](/next/run/gateway/configuration-reference)).
+  On `{ ok: false, reason }`:
+
+  | `reason`            | When                                                                    |
+  | ------------------- | ----------------------------------------------------------------------- |
+  | `not_permitted`     | The grant does not cover this person and agent, or this sealed agent.   |
+  | `unavailable`       | No Gateway is serving in this process, or it is shutting down.          |
+  | `unknown_person`    | `person` is not an identityLinks key.                                   |
+  | `unknown_agent`     | The agent does not exist.                                               |
+  | `unsupported_agent` | The agent keeps a workspace per person, which these runs don't support. |
+  | `invalid_input`     | The prompt, the tool list or the time limit is empty or not valid.      |
+  | `busy`              | Another own-task run is active.                                         |
+  | `aborted`           | `signal` stopped it.                                                    |
+  | `timeout`           | It reached `timeoutMs` (at most one hour).                              |
+  | `failed`            | The run ended in an error, or a listed tool is missing.                 |
 
 ### Time and stamp helpers
 
