@@ -2201,6 +2201,20 @@ already holds 128 entries). Every successful `set` and removing `remove` broadca
 `pronunciation.changed` with `{person}` so a second signed-in surface can refetch; the word and
 spoken form are never logged.
 
+### `user.onboarding.get` / `user.places.suggest`
+
+What a client needs to welcome someone who has just joined (ADR 3698). Both are `operator.read`,
+narrow-admitted like `user.settings.get`, and resolve the person from the connection.
+
+- `user.onboarding.get` `{}` → `{person, needed, name?, email?, placeSuggestions}`. `needed` is `true` until the
+  person has a `profile.fullName`, and always `false` for someone looked after through a care link.
+  `name` and `email` are what their sign-in said; the email is one the provider had checked.
+  `placeSuggestions` says whether a maps key is set. The answers are saved with `user.settings.set`.
+- `user.places.suggest` `{input, region?, language?}` → `{places: [{text, main, detail}]}`. `input` is
+  3-200 characters, `region` a two-letter country whose places come first. The list is empty when there
+  is no key, when Google doesn't answer, and past 60 lookups a minute for one person. Show "Google Maps"
+  with the list, and don't store it.
+
 ### `user.settings.get` / `user.settings.set`
 
 A person's own settings, stored once for them and shared by every device they own (#2793,
@@ -2225,18 +2239,22 @@ connection with no person (an admin link, an unlinked device) is refused.
   | `control.nav.layout`         | `NavLayout` or `null`                                                            | `null`      |
   | `profile.displayName`        | string (1-64 chars) or `null`                                                    | `null`      |
   | `profile.mobile`             | phone number (3-32 chars: digits, spaces, `()-`, optional leading `+`) or `null` | `null`      |
+  | `profile.fullName`           | string (1-120 chars) or `null`                                                   | `null`      |
+  | `profile.timezone`           | IANA time zone name or `null`                                                    | `null`      |
   | `profile.aboutMe`            | string (1-1000 chars) or `null`                                                  | `null`      |
   | `profile.home`               | string (2-200 chars) or `null`                                                   | `null`      |
 
-  `profile.mobile` and `profile.aboutMe` are the person's own My account › About you fields; the
-  email shown there comes from their sign-in identity and is not a setting. In the person's own
-  user-started direct chats, and when an agent opens a first chat with them, their name and About me
+  The `profile.*` keys are the person's own My account › About you fields. The email shown there comes
+  from their sign-in (`user.onboarding.get`) and is not a setting. In the person's own
+  user-started direct chats, and when an agent opens a first chat with them, their names and About me
   open the prompt's People section, quoted line by line. With a name set, the agent is told not to
-  ask for it. The mobile number never reaches a prompt.
+  ask for it. The mobile number, home and email are not in the prompt:
+  the agent looks them up with the `contact_details` tool, which works only in that person's own direct
+  chats. `profile.timezone` replaces `agents.defaults.userTimezone` in those chats.
 
   `profile.home` is an address, or just a suburb. With a maps key (`tools.maps.apiKey`), the gateway
   looks up its position and keeps it in a row that `user.settings.*` refuses. `canvas.get` uses it to
-  answer distances. Neither ever reaches a prompt or another person's client. The one way to read a
+  answer distances. Neither ever reaches another person's client, and the position never reaches a prompt. The one way to read a
   position is `canvas.items.sync` with `status: "check"`, which needs `operator.admin`.
 
   `NavLayout` is `{v: 1, order: string[] | null, hidden: string[], pinned?: string[],
@@ -2523,6 +2541,26 @@ agent?, place?, decidedBy?, decidedAtMs}`.
   - `decidedBy` is the person linked to the deciding device, or what that client calls itself. It is
     left out when nobody answered.
 - Saving is best effort: a decision never waits for its entry or fails with it.
+
+### `media.storage.migrate` and `media.storage.check`
+
+Copy existing chat files into the media store, and check what it holds (`operator.admin`, contract
+4.53). `wednesdayai media` calls them. Each call works for about 20 seconds; while the result has a
+`cursor`, call again with it.
+
+- `media.storage.migrate` `{execute?, from?, cursor?}` → `{files, diskFull, cursor?}`. Without `execute` it
+  only says what it would do. `execute` answers `INVALID_REQUEST` while `media.storage.mode` is not
+  `store`. `from` is the full path of another folder on the gateway's machine.
+  - A file is `{name, size, state, inChat}`. `state` is `new` (still to be copied, in a dry run), `copied`,
+    `stored` (it was there already) or `failed`. `inChat` says whether it belongs to a chat. Files that a
+    chat names come first, then every file by name, so most come twice.
+  - `diskFull: true` ends the run: less than 5 GB would be left.
+- `media.storage.check` `{deep?, cursor?}` → `{checked, problems, cursor?, summary?}`. `deep` reads every
+  byte instead of comparing sizes. A problem is `{problem, blobId, ownerId, items}` with `problem` `missing`,
+  `damaged` or `unreadable`. The last result carries `summary`: `{owners, unlisted, freeBytes?}`, where `unlisted` are files
+  older than a day that the database does not know.
+- The inbox plugin adds `inbox.attachments.migrate` `{execute?, cursor?}` → `{files, diskFull, cursor?}`, where
+  `files` holds `{count, bytes}` per state.
 
 ### `care.topics.list`
 
