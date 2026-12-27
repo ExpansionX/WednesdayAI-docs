@@ -254,7 +254,7 @@ there. Message hooks should treat lane fields as absent on `message_received`.
 the message's own files first. The field is absent when there are none. A channel may also include the
 files of the message being replied to (Telegram does), and images sent inline from the web chat are not
 listed, so the list is not a full record of what the sender uploaded. The gateway may delete staged
-media later, so copy a file you want to keep. To read its text, the SDK exports `extractPdfContent` (PDF) and `extractReadableContent` (HTML).
+media later, so copy a file you want to keep. To read its text, the SDK exports `extractPdfContent` (PDF) and `extractReadableContent` (HTML). `extractPdfContent` reads the PDF in a separate process and throws a short error if it takes too long, needs too much memory, or cannot be read, instead of stalling the gateway.
 
 ## Provider Runtime Hooks
 
@@ -312,6 +312,38 @@ Notes:
 - Uses the media-understanding audio configuration (`tools.media.audio`) and provider fallback order; providers are plugin extensions and must be enabled (`plugins.entries.<vendor>.enabled: true`) or a local CLI (Whisper) must be installed. A config-provided OpenAI-compatible proxy (`models.providers.<id>` with `api: "openai-completions"` or `"openai-responses"`) needs no plugin extension, but voice notes are never auto-detected on it — name a speech-to-text model in `tools.media.audio.models` (see [Config-provided proxy bindings](/next/use/nodes/media-understanding#config-provided-proxy-bindings-openai-compatible)).
 - Returns `{ text: undefined }` when no transcription output is produced (for example skipped/unsupported input, or no provider/CLI available).
 
+### Media store
+
+`api.runtime.media.store` keeps a plugin's files in the gateway's media store
+([`media.storage`](/next/run/gateway/configuration-reference#media)), next to the files of chats. The same bytes
+of one owner are stored once.
+
+```ts
+const store = api.runtime.media.store;
+if (store.isOn()) {
+  const { mediaId } = await store.save({
+    ownerId: "david", // a person, or "agent:<id>"
+    source: { path: "/tmp/page.md" }, // or bytes, or an async iterable of bytes
+    originalName: "page.md",
+    mime: "text/markdown",
+    entity: { type: "page", id: "42" }, // what the file belongs to
+  });
+  const file = await store.open(mediaId); // { name, mime, size, read(range?) } or null
+  await store.release({ type: "page", id: "42" });
+}
+```
+
+- A plugin sees its own files only. It decides itself which person may see one: the store does not ask.
+- `save` rejects while `media.storage.mode` is not `store`. `open` and `release` work in both modes, so
+  files stay readable after switching back. All three need session storage in SQLite or Postgres.
+- `mediaId` can be passed to `save`: a UUID the plugin makes the same way for the same file. A second
+  save under that id returns the first one.
+- `release` removes what belongs to the entity. The bytes go at a later clean-up, unless something else uses
+  them. The attachments of the inbox plugin are never released.
+- `freeBytes` says how much can still be stored, or null when the storage has no limit.
+- For a browser, pass an opened file to `mintSurfaceMediaTicket`. It returns an address that works for
+  an hour without a sign-in, so check first who asks.
+
 ### Identity helpers
 
 Bundled extensions reach the identity core through `api.runtime.identity` — the same link
@@ -339,6 +371,9 @@ Reads are resolved against the live config on every call:
   fragment exactly the way the identity-oidc sign-in flow does: the device redeems it on first
   connect and is paired and linked in one step (see
   [Identities](/next/run/gateway/identity#proofs-of-control)).
+- `await api.runtime.identity.recordSignIn({ person, name?, email? })` keeps what an identity provider
+  said about a person: a name to suggest when they first join, and an email shown as confirmed. Pass an
+  email only if the provider checked it. An unknown person throws `identity_unknown`.
 - `await api.runtime.identity.issueUserClientEnrollment({ person })` is deprecated and will be
   removed after one release; it is `issueEnrollment({ person, profile: "user-client" })`.
 
