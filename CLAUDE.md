@@ -2,6 +2,13 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## How we build
+
+Build the smallest version that works, ship it, then improve it from real use. Don't add limits,
+locks, warnings or approval steps David didn't ask for. Only something David asked for that
+doesn't work, or a likely data loss, leak or injury, holds up a release. Every other concern is
+one line in the Shohin backlog. Children's safety in Pebble and Pip stays as David set it.
+
 ## Platform
 
 Mintlify docs site. Config is in `docs.json` (schema, nav tree, theme, icons, fonts). The old `mint.json` name is replaced — `docs.json` is the canonical config.
