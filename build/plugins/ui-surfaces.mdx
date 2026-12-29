@@ -1,5 +1,5 @@
 ---
-summary: "ui-surfaces plugin: the show_ui tool, the plugin-owned surface store, and the registerUiSurfaceProvider seam"
+summary: "ui-surfaces plugin: the show_ui and show_media tools, the plugin-owned surface store, and the registerUiSurfaceProvider seam"
 read_when:
   - You want to know how the assistant UI plugin is put together
   - You are implementing another UiSurfaceProvider or reusing the seam
@@ -8,18 +8,22 @@ title: "ui-surfaces plugin"
 audience: developer
 sources:
   - extensions/ui-surfaces/index.ts
+  - extensions/ui-surfaces/src/canvas-service.ts
+  - extensions/ui-surfaces/src/canvas-tools.ts
+  - extensions/ui-surfaces/src/media-files.ts
+  - extensions/ui-surfaces/src/media-tool.ts
   - extensions/ui-surfaces/src/provider.ts
   - extensions/ui-surfaces/src/store-factory.ts
   - extensions/ui-surfaces/src/tool.ts
   - packages/ui-contract/src/index.ts
   - src/plugins/registry.ts
-generated: 2026-10-16
+generated: 2026-12-24
 ---
 
 # ui-surfaces plugin
 
 The bundled `ui-surfaces` plugin (ADR 0106) gives the WednesdayAI web chat its assistant-composed
-UI: the `show_ui` agent tool, the plugin-owned store behind the `chat.surfaces.list|get|pin`
+UI: the `show_ui` and `show_media` agent tools, the plugin-owned store behind the `chat.surfaces.*`
 gateway methods, and the `UiSurfaceProvider` seam core reads. It is off by default (ADR 0034);
 enablement, the per-agent `tools.deny` opt-out and what end users see are covered from the
 operator side in [Web client hosting](/run/web/user-client#assistant-ui-and-canvas).
@@ -68,8 +72,19 @@ type UiSurfaceProvider = {
     | { ok: true; label: string; title: string; data: Record<string, unknown> }
     | { ok: false; reason: UiActionProviderRefusal }
   >;
+  setRemoved?(sessionId: string, surfaceId: string, removed: boolean): Promise<boolean>;
+  resolveMedia?(
+    sessionId: string,
+    surfaceId: string,
+    revision: number,
+    mediaId: string,
+  ): Promise<{ path: string; name: string; mime: string } | undefined>;
 };
 ```
+
+The last two are optional. Without them, `chat.surfaces.remove` and `chat.surfaces.media` answer
+`ui-surfaces-disabled`. `list` leaves out removed surfaces; `get` still returns them. `resolveMedia`
+answers only for a file which that revision lists. Core never sends its `path` to a client.
 
 `bindAction` is an **atomic consume**: it derives the submit schema for that revision
 (`deriveSubmitSchema`), strips unknown keys, validates the values, and consumes the revision in
@@ -89,6 +104,10 @@ unless all of these hold:
   `agent`) contains `"ui-surfaces"`;
 - `ctx.sessionId` is present.
 
+`Diagram` and `Picture` are offered only when `ctx.clientCaps` also contains `"ui-visuals"`. A client
+that does not know these parts draws nothing for them, so a connection without the cap gets the tool
+without them.
+
 Otherwise the run's model never sees the tool. `tools.deny: ["show_ui"]` applies as usual on top.
 A rejection is `isError: true` with text `show_ui rejected: <rule>: <detail>` and stores nothing;
 every cap is a refusal, never a prune.
@@ -103,7 +122,9 @@ With `"hud"` (a glasses display), the surface is still stored, so its actions bi
   `value`), whitespace-collapsed, each line cut to 48 characters, at most four lines; when more
   remain, the fourth line is `…`. Button labels are not lines. A `Table` adds a header line of its
   column labels and one line per row, cells in column order joined by `|` (a blank cell shows as
-  `-`; an all-blank row is skipped).
+  `-`; an all-blank row is skipped). A `Diagram` is one line, its `alt` or a
+  description built from its links. A `Picture`
+  is one line, its `label`, or its name when it has none.
 - `details` is `{ ui: {surfaceId, revision}, renderProfile: "hud", hud: { lines, actions } }`,
   where `actions` holds the first two submit buttons as `{ id, label }`. `openUrl` buttons are
   dropped.
@@ -125,6 +146,59 @@ same rule as every other plugin-owned store: sqlite by default, or Postgres in t
 and keyed by `sessionId`, so a reset or `/new` starts an empty Canvas without touching old rows
 (ADR 0098).
 
+Canvases kept in Spaces use the same backend, in their own tables: `canvases`, `canvas_items`,
+`canvas_item_people` (each person's opened and read marks), `canvas_item_calendar` (what each person
+added to their calendar) and `canvas_changes` (what Undo reads).
+
+## Canvases kept in Spaces
+
+A canvas (ADR 3599) is a lasting list of items in one of a person's Spaces. People, their agent and
+background jobs all write to the same one. The plugin registers the store as a `CanvasProvider` with
+`api.registerCanvasProvider(provider)`; the gateway methods are in the
+[protocol page](/run/gateway/protocol#canvases-kept-in-spaces).
+
+Everyone has a Personal Space. Other Spaces come from the one plugin that calls
+`api.registerSpaceProvider(provider)`:
+
+```ts
+api.registerSpaceProvider({
+  // Only the Spaces this person may open. Leave out their default Personal one: core adds it.
+  async listSpaces(person) {
+    return [{ id: "family", name: "Family", role: "editor", shared: true }];
+  },
+});
+```
+
+If `listSpaces` throws, the person keeps Personal and the other Spaces are hidden until it works
+again. Both seams have a single owner, like `registerUiSurfaceProvider`.
+
+People add dated items to their own calendars through the one plugin that calls
+`api.registerCalendarProvider(provider)`. The bundled `inbox` plugin does so when
+[calendar sync](/build/reference/inbox-calendar#let-people-add-events) is on.
+
+- `listCalendars(person)` answers only that person's own calendars, each `ready` or `sign-in`.
+- `addEvent(person, calendarId, event)` answers `"added"`, or `"sign-in"` when the account doesn't
+  allow it, and throws on any other failure. `event.id` is the same on every try, so check for an
+  event with that id before you create one. Never change or remove an event.
+
+The agent gets two tools, `canvas_read` and `canvas_edit` (which can also add an item to the person's
+calendar), in a person's own direct chat and in an
+automation set up for them. They are never offered in a group or a channel. `tools.deny` applies as
+usual. Text in items is given to the model as untrusted data.
+
+A job writes over an admin connection and names the person it works for:
+
+```bash
+wednesdayai gateway call canvas.items.sync --params '{
+  "person": "ana", "space": "Personal", "slug": "news", "title": "News", "status": "ok",
+  "items": [{ "key": "story-1", "title": "A story", "url": "https://example.com/1" }]
+}'
+```
+
+Send `"status": "check"` first to read the canvas's instructions and what was discarded, and
+`"status": "failed"` with a `note` when a run fails: the last good items stay. Give items without a
+date, such as news stories, a `showUntil` day so they leave the list by themselves.
+
 ## Transcript carriers
 
 Surfaces and actions ride two transcript carriers, never free-form markdown:
@@ -143,9 +217,99 @@ The tool takes a flattened payload validated by `packages/ui-contract` (`validat
 
 - `surfaceId` (optional; mints one when omitted, adds a revision when present).
 - `title` (1..80 chars).
-- `components` — the node list from the 14-component catalog
+- `components` — the node list from the 16-component catalog
   (`Column`, `Row`, `Card`, `Divider`, `Text`, `Image`, `Progress`, `Table`, `Chart`,
+  `Diagram`, `Picture`,
   `TextField`, `CheckBox`, `ChoicePicker`, `DateTimeInput`, `Button`).
+
+### Diagram
+
+A `Diagram` shows things joined by lines: steps, a flowchart, a timeline, a network or a cycle. The
+agent names the items and links, and the client places them. There are no positions.
+
+- `alt` - what the diagram shows, for someone who can't see it. Without it, the client and the
+  glasses build a description from the items and links.
+- `items` (required, 2 to 30) - `{ id, label, look?, tone? }`. `look` is `box` (default), `round` or
+  `question`. `tone` is `ink` (default), `muted`, `blue`, `green`, `red`, `amber`, `purple` or `teal`.
+- `links` (up to 60) - `{ from, to, label?, arrow? }`. `from` and `to` are item ids. `arrow: false`
+  draws a plain line.
+- `direction` - `down` (default) or `right`. The client may turn it to fit a narrow screen.
+
+A label holds up to 80 characters.
+
+```json
+{
+  "id": "d",
+  "component": "Diagram",
+  "alt": "Rain fills the lake, and the sun dries it up again",
+  "items": [
+    { "id": "rain", "label": "Rain", "tone": "blue" },
+    { "id": "lake", "label": "Lake", "look": "round" }
+  ],
+  "links": [
+    { "from": "rain", "to": "lake", "label": "fills" },
+    { "from": "lake", "to": "rain", "label": "dries up" }
+  ]
+}
+```
+
+### Picture
+
+A `Picture` is one of the ready-made pictures that ship with the web client, chosen by `picture`, with an
+optional caption in `label`. The names are `PICTURE_NAMES` in `packages/ui-contract/src/types.ts`. Any
+other name is refused.
+
+## The show_media tool
+
+`show_media` puts files in the reply and in Canvas:
+
+- `title` (1..80 chars).
+- `files` (1 to 12 paths). A relative path starts at the agent's workspace.
+- `surfaceId` (optional). Replaces the files of an earlier `show_media` with a new revision.
+
+It is offered when the run's connection has both the `ui-surfaces` and `ui-media` caps, the run has a
+session and a workspace, and the run is not sandboxed. `tools.deny: ["show_media"]` turns it off for one
+agent.
+
+A file must be in one of these folders, after symlinks are resolved:
+
+- the agent's workspace;
+- `<stateDir>/media`; on an agent with [workspace lanes](/build/concepts/workspace-lanes), a file in its
+  `inbound` folder must have come with a chat this turn may read;
+- the preferred temp folder, unless the workspace is split per person;
+- a folder in `mediaRoots`.
+
+```json5
+{
+  plugins: {
+    entries: {
+      "ui-surfaces": {
+        enabled: true,
+        config: { mediaRoots: ["/srv/shared-media"] },
+      },
+    },
+  },
+}
+```
+
+Every agent that has the tool can show any file in a `mediaRoots` folder, so list only folders that
+everyone may see.
+
+The plugin copies each file (200 MB per call) to `<stateDir>/ui-surfaces/media/`, so a reply still plays
+after the original is gone. The copies are never deleted. The file's content decides its type.
+Pictures, video and audio play in place; every other type, SVG and HTML included, is a download.
+
+The stored part is `Media`, `{ files: [{ mediaId, kind, name, mime, bytes }] }`. Only the plugin writes
+it: `show_ui` refuses it. The client gets an address for each file from
+[`chat.surfaces.media`](/run/gateway/protocol#assistant-ui-surfaces).
+
+## Results and refusals
+
+A few slips that chat models often make are put right before the check: a `picture` on a `Diagram`, an
+`alt` on a `Picture` and empty props that a part does not take are dropped, a `Text` with its words in
+`label` instead of `text` keeps them, parts sent without a `root` go into one `Column`, and a part sent without `component` gets the one its
+props point to (`children`, `items`, `picture` or `text`). Any other prop
+that a part does not take is refused, and the refusal lists the props it does take.
 
 On success it renders the surface inline and in Canvas. On failure it rejects with
 `show_ui rejected: <rule>: <detail>` and stores nothing.

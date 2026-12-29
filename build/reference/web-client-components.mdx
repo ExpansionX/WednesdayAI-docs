@@ -95,7 +95,14 @@ breakpoint at 860px, sidebar open and collapsed state) so `AppShell` supplies da
 assistant and chat controls client-chat-v3 P2 made live (model, Think, assistant picker, queue,
 reply, rename) are covered under [Chat controls and hooks](#chat-controls-and-hooks).
 `MarkdownRenderer` memoises the parsed markdown subtree on the content string (`MarkdownBody`), so
-each streamed delta parses the markdown once and re-renders of unchanged rows skip the parse.
+each streamed delta parses the markdown once and re-renders of unchanged rows skip the parse. A
+local remark transform registered after the parse-only GFM plugin turns every single line ending
+in a text node into an mdast `break`, so a soft line break renders as `<br>` (the GitHub-comment
+behaviour, like `remark-breaks`); hard breaks (`␠␠\n`, `\\\n`) still produce exactly one `<br>`,
+and code, tables and headings are untouched. The `.cl-bubble-prose` `white-space: pre-wrap`
+exception stays for user bubbles and the composer preview to preserve repeated typed spaces.
+It hides `<br>` elements so the preserved newline after each break does not add an extra gap;
+list items with block children are excluded to avoid gaps between blocks.
 Streaming content renders urgently, not through `useDeferredValue`. A deferred prose pass can
 still be rendering when the next frame's tool-step chip commits, which would show the chip before
 the sentence it interrupts (#2014). Keep prose and chip commits in frame order when touching the
@@ -353,8 +360,10 @@ useEffect(() => {
   Previous message shows while a user turn (`data-role="user-turn"`) starts above the viewport
   and scrolls to it, detaching follow like a scroll-up key. Both re-measure at most once a frame
   from scroll, resize and message changes. `ThreadProps.scrollButtons` (from
-  `TranscriptDisplayPreferences.scrollButtons`, default on) turns them off; the classic Display
-  menu and the v2 chat ⋯ menu toggle it.
+  `TranscriptDisplayPreferences.scrollButtons`, default on) turns them off. The classic
+  Display menu toggles it; the v2 chat ⋯ menu does only when the gateway sends
+  `web.chat.scrollButtons.choice` (`gateway.webClient.chatControls.showScrollButtonsSwitch`), and
+  without that the v2 shell keeps the buttons on, whatever is stored.
 
 ## Reconnect and send integrity
 
@@ -429,12 +438,16 @@ return the user to onboarding. The contracts live in `gateway/connection.ts` (tr
 - **Draft safety.** Every outgoing `chat.send` and `sessions.steer` text is recorded in a
   `localStorage` send outbox (`apps/web/src/providers/send-outbox.ts`, key
   `openclaw-user-client:outbox:v1`, 24 h expiry) before the RPC leaves, and removed when the RPC
-  answers. Each entry carries the text, its session key, the run ids its send attempts used, and
-  a lease the sending tab renews every 5 s while the RPC is pending. A failed send restores its
+  answers. A steer with no text (attachments only) records no outbox entry. A `chat.send` with
+  no text still records one. Each entry carries
+  the text, its session key, the run ids its send attempts used, and a lease the sending tab
+  renews every 5 s while the RPC is pending. A failed send restores its
   text to the composer from the outbox (or, with no entry, the
   in-hand text) in the chat it was sent from, next to the failure's own error row, and consumes
   only that send's own settled entry (`restoreAfterFailure` plus `consumeOutboxEntry` in
-  `apps/web/src/app/use-outbox-restore.ts`). Entries left behind by a
+  `apps/web/src/app/use-outbox-restore.ts`). A blank message skips that fill — an empty draft —
+  but still consumes the entry, so the next history load does not announce a restore of nothing.
+  Entries left behind by a
   reload, crash or gateway restart are restored after the chat's next history load
   (`restoreUnsent`, "Restored a message that was not sent."); entries whose run id appears in the
   loaded history are dropped silently, and entries still pending (this tab's in-flight set, or a
@@ -458,7 +471,7 @@ provider module per concern, each testable without a gateway connection.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | Assistant picker                 | `ui/AssistantPicker.tsx`                                                                                                                                                 | `agents.list`, `sessions.direct`                                                                           |
 | Model menu                       | `ui/ModelMenu.tsx`, `app/use-chat-controls.ts`                                                                                                                           | `models.list`, `sessions.patch {model}`                                                                    |
-| Think menu, Send reasoning       | `ui/ThinkMenu.tsx`, `app/use-chat-controls.ts`                                                                                                                           | `sessions.patch {thinkingLevel}` and `{reasoningLevel}`                                                    |
+| Think menu, Send reasoning       | `ui/ThinkMenu.tsx`, `chat-v2/ThinkSlider.tsx` (new layout, ⋯ menu), `app/use-chat-controls.ts`                                                                           | `sessions.patch {thinkingLevel}` and `{reasoningLevel}`                                                    |
 | Transcript display               | `ui/DisplayMenu.tsx`, `ui/ToolDisplay.tsx`, `ui/Thread.tsx`                                                                                                              | none; browser-local preferences                                                                            |
 | Rename, Suggest a title          | `ui/TopBar.tsx`, `app/use-chat-controls.ts`                                                                                                                              | `sessions.patch {label}`, `sessions.title.prepare`                                                         |
 | Send, Stop, Reply                | `ui/Composer.tsx`, `ui/UserMessage.tsx`, `ui/AssistantMessage.tsx`, `app/use-chat-send.ts`                                                                               | `chat.send {replyToId, expectedLeafEntryId, location?}`, `chat.abort`                                      |
@@ -604,7 +617,8 @@ return () => {};
 
 Contracts worth keeping when you change them:
 
-- **Settings are not optimistic.** `ModelMenu`, `ThinkMenu` and the rename field patch the open chat
+- **Settings are not optimistic.** (The new layout's `ThinkSlider` holds its thumb where you let go
+  until the row reports the level, and puts it back on a refusal.) `ModelMenu`, `ThinkMenu` and the rename field patch the open chat
   through `WebClientRuntime.patchSession` and only ever show that chat's own row (`sessions.describe`,
   refreshed on every `sessions.changed` for it). A refused patch therefore needs no rollback:
   nothing on screen changed, and the control shows the gateway's message (`chat-controls-error`).
@@ -1025,6 +1039,9 @@ byte reservation, and returns a possibly re-encoded `File`:
   `photo.jpg`). An over-cap image that no codec run can bring under the cap is returned
   unchanged and is then rejected by the ordinary checks (finding #1330 tracks a real upload
   path for those).
+- The re-encoded file carries the original's EXIF block (`exif-copy.ts`, loaded on demand), read from
+  JPEG, PNG, WebP, HEIC or AVIF. Only Orientation changes, to 1, because the pixels are already
+  upright. A block that cannot be read, or is too big for a JPEG segment, is left out.
 - The codec is injectable (`ImageCodec`) so unit tests pin the policy; `browserImageCodec` decodes
   with EXIF orientation and uses `OffscreenCanvas` with an HTML-canvas fallback.
 
@@ -1116,7 +1133,7 @@ aloud` when idle, `Pause reading` while this message reads, and `Resume reading`
 
 ## Voice & audio settings
 
-Settings > Audio (`shell-v2/YouScreen.tsx`), the v2 chat's ⋯ menu (`chat-v2/ChatHeader.tsx`, a
+Settings > Voice and read aloud (`shell-v2/YouScreen.tsx`), the v2 chat's ⋯ menu (`chat-v2/ChatHeader.tsx`, a
 **Voice** section) and the classic account menu's **Voice & audio** section share one component
 and one preference store:
 
@@ -1154,6 +1171,14 @@ renders it off. When the reason is set it renders through `DisabledControl` with
 strings the message button uses; when live it plays every new reply of the open chat while it
 streams.
 
+- **Header button (v2).** `chat-v2/SpeakButton.tsx` (`data-testid="v2-chat-speak"`, left of the bell)
+  is the only v2 control for the same preference (the ⋯ menu has no switch) and draws one state, in `data-state`: `off`, `ready`, `speaking`,
+  `waiting` or `unavailable`. `app/spoken-replies.ts` derives it from `useReadAloud`. A read in
+  progress always wins, so it can be stopped from the header even when its message is not loaded;
+  that stops the one read and keeps the preference.
+  `waiting` opens a small dialog with **Play now** and **Turn off**, titled by `waitingReason`; an
+  unknown reason reads **Paused**. Being offline does not count as `unavailable`. A handed-over
+  device does not show the button.
 - **Preference.** `providers/auto-read-preference.ts` stores the toggle per gateway URL and client id
   under `openclaw.web.auto-read:<encodedGatewayUrl>:<clientId>` (`"1"`/`"0"`, default off) - the same
   scoping rule as the navigation preferences. It is browser-local only; there is no operator default

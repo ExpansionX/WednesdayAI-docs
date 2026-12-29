@@ -1202,7 +1202,7 @@ Periodic heartbeat runs.
 - `summaryDag`: summary-tree (summary DAG) production. `model` (`"provider/modelId"`) is the preferred summarizer — when unset, production falls back to the session's active model; the backfill CLI additionally falls back to the last model stored on the session. `turnTrigger` (default `true`) runs the per-turn leaf trigger; override per agent with `agents.list[].summaryDag.turnTrigger`. See [Compaction](/build/concepts/compaction).
   - `toolPayloadStubTokens` (default `25000`): tool results estimated above this many tokens are stubbed in the summarizer input; the full payload stays in the session log.
   - `toolPayloadStubHeadChars` (default `500`): leading characters of a stubbed payload kept after the stub line.
-  - `maxCompletionTokens` (default `8192`, max `131072`): hard ceiling on summary completion tokens. Per call the budget is `min(this, the model's own cap, max(minCompletionTokens, 4x the summary target + the attribution-list allowance))` — the allowance is the input's attribution lists (condensed: the children's serialized lists; leaf: 5% of source tokens), because lists roll forward and the output must be able to hold them. A completion that ends on `stopReason=length` retries once with a tighter target and a shorter-no-reasoning correction; if that also exhausts, the condensed node falls back deterministically to the child envelopes.
+  - `maxCompletionTokens` (default `8192`, max `131072`): hard ceiling on summary completion tokens. Per call the budget is `min(this, the model's own cap, max(minCompletionTokens, 4x the summary target + the attribution-list allowance))` — the allowance is the input's attribution lists (condensed: the children's serialized lists; leaf: 5% of source tokens), because lists roll forward and the output must be able to hold them. A completion that ends on `stopReason=length` retries once with a tighter target and a shorter-no-reasoning correction; if that also exhausts, the condensed node falls back deterministically to the child envelopes. A leaf has no fallback: the leaves finished before it are published, and the next run retries the failed span. Models behind the `bifrost` provider are asked not to think (`reasoning_effort: "none"`), because a thinking model can spend the whole budget before it answers (a model that rejects the field is called without it); other providers get no such field, so raise `minCompletionTokens` for a thinking summarizer there.
   - `minCompletionTokens` (default `4096`, max `131072`): floor for the summary completion budget — the budget never drops below today's behaviour, so reasoning-heavy summarizers do not starve. Must be at most `maxCompletionTokens` (effective bounds validated with omitted-field defaults).
   - `turnTriggerMaxLeafSpans` (default `4`): max leaf spans one per-turn trigger may plan.
   - `backfillMaxLeafSpans` (default `8`): max leaf spans one backfill produce call may plan.
@@ -1545,7 +1545,10 @@ scripts/sandbox-browser-setup.sh   # optional browser image
 - `default`: when multiple are set, first wins (warning logged). If none set, first list entry is default.
 - `description`: one-line summary of what the agent is for (max 500 characters). Team leads see it in their `## Team` prompt section, `agents_list` returns it, and the Control UI shows it.
 - `userFacing`: whether people can reach the agent directly (default `true`). Set `false` for internal specialists. Config validation rejects an internal agent as the default agent, a `bindings[]` target, or a `broadcast` target, and rejects any internal agent when `session.scope` is `"global"` (all agents share one session there). User clients (web client) do not see it or its sessions and runs in `agents.list`, `sessions.direct`, `sessions.list`, or `sessions.runs.list`, do not receive events for its sessions, get it omitted from `health` and `status` agent summaries, and any user-client request that names it, one of its sessions, or one of its runs (`chat.send`, `chat.history`, `sessions.create`, `sessions.steer`, `sessions.runs.get`, `sessions.resolve`, ...) fails with the same error as an unknown agent. `sessions_spawn` with `thread: true`, `/subagents spawn`, `/tell`, `/steer`, `/focus`, and `/acp` cannot target it, `/acp sessions` hides it, and an existing channel thread binding to one of its sessions stops routing once the flag is set. Other agents, cron, hooks, and operator clients keep full access.
-- `opensFirstChat`: the agent speaks first in a new chat (default `false`, inherits `agents.defaults.opensFirstChat`). When a person opens an empty chat with it in the web client or Glass, and their workspace (or workspace lane) still has `BOOTSTRAP.md`, the gateway runs one hidden kickoff turn: the agent greets them and starts its onboarding, with no message shown as theirs. Chats that already have messages, channel chats, and agents whose `BOOTSTRAP.md` is gone are unaffected. Write `BOOTSTRAP.md` as instructions for the agent's first conversation (ADR 3246).
+- `opensFirstChat`: the agent speaks first in a new chat (default `false`, inherits `agents.defaults.opensFirstChat`). When a person opens an empty chat with it in the web client or Glass, and their workspace (or workspace lane) still has `BOOTSTRAP.md`, the gateway runs one hidden kickoff turn: the agent greets them and starts its onboarding, with no message shown as theirs. Chats that already have messages, channel chats, and agents whose `BOOTSTRAP.md` is gone are unaffected. Write `BOOTSTRAP.md` as instructions for the agent's first conversation (ADR 3246). A person can replay it with `/reset onboarding` (workspace-lane agents only).
+- `pictureVoice`: voice mode in the v2 web client and Glass fills the screen with this agent's `identity.avatar` and shows no text (default `false`). Meant for people who can't read, such as young children. Motion and colour show whether the agent is listening, thinking or talking. It answers after 2 seconds of quiet, whatever the browser's Silence delay. Sound alone never stops its voice; words do, and it answers them next. Anything it says after raising a care alert is always finished. Pressing and holding the lock for two seconds opens the grown-up controls. The picture is drawn up to about 70% of the screen's width, so use a square image of 768 px or more (ADR 3392).
+- `voicePictures`: the agent can show ready-made pictures while it talks (default `false`). Needs `pictureVoice`. Core adds the list of pictures and a tag to the agent's voice instructions; the agent writes `[[show_picture: duck x3]]` in its reply, and the v2 web client shows the pictures large with the agent smaller below. The tag is never spoken or shown as text. Touching a picture makes it wiggle and sends nothing. A picture stays up for one more answer unless the agent changes it, and a care alert takes it away (ADR 3392).
+- `speechInputNote`: whether the agent is told that a message was transcribed from speech and may contain transcription errors (default `true`). Set `false` for an agent that takes words literally or reports them to someone, because the note can make it doubt words that were heard correctly. The message is still recorded as speech. See [Speech input provenance](/build/concepts/session-history-hygiene#speech-input-provenance).
 - `inheritRequesterIdentity`: when another agent invokes this agent (`sessions_spawn`, `sessions_send`), accept the requesting person's canonical identity, validated against `session.identityLinks`, so identity-scoped workspace lanes, memory, and plugins resolve for that person (default `true`). Set `false` to run delegated turns on this agent without a person identity. This also applies to sub-agent completion announces delivered to this agent, so do not turn it off on a lead that relies on identity-scoped workspace lanes.
 - `workspaceLanes`: optional per-agent workspace lanes for personas that may serve multiple users. See [Workspace Lanes](/build/concepts/workspace-lanes).
 - `model`: string form overrides `primary` only; object form `{ primary, fallbacks }` overrides both (`[]` disables global fallbacks). Cron jobs that only override `primary` still inherit default fallbacks unless you set `fallbacks: []`.
@@ -1810,6 +1813,11 @@ See [Multi-Agent Sandbox & Tools](/use/tools/multi-agent-sandbox-tools) for prec
     enabled: true,
     adminRecipients: ["alice"],
     alerts: { redRenotifyMinutes: 30 },
+    triage: {
+      urgentMinutes: 15,
+      notOpenedMinutes: 30,
+      childProtection: [{ name: "Example child protection line", phone: "1800 000 000" }],
+    },
   },
 }
 ```
@@ -1822,8 +1830,21 @@ See [Multi-Agent Sandbox & Tools](/use/tools/multi-agent-sandbox-tools) for prec
   supervisor or safe contact can take. An unknown name is a warning.
 - **`alerts.redRenotifyMinutes`**: minutes between repeat pushes of a red care alert nobody has
   acknowledged (5 to 1440, default 30). See [Care alerts](/run/gateway/identity#care-alerts).
+- **`triage`**: settings for the queue your own team works from when no adult in the family picks an
+  alert up. The queue stays off until someone is on duty, which you set on the Control UI's Care
+  page (it is stored in the session database, not in config). See
+  [When nobody picks an alert up](/run/gateway/identity#when-nobody-picks-an-alert-up).
+  - **`triage.urgentMinutes`**: minutes to take an urgent alert before the next person on the team
+    is told (5 to 240, default 15).
+  - **`triage.notOpenedMinutes`**: minutes an urgent alert waits for the adults who were told before
+    it also goes to the team (5 to 1440, default 30).
+  - **`triage.childProtection`**: services to call, each `{ name, phone }`, shown on every alert in
+    the queue. Check every number before you add it.
 - An agent raises alerts only with **`agents.list[].tools.careAlert: true`** (default `false`),
   which gives it the `care_alert` tool; set without `care.enabled` it is a warning.
+- **`agents.list[].tools.careAlertWording`**: who writes what people read in that agent's alerts.
+  `"agent"` (default): the agent, in its own words. `"set"`: standard wording for the type of
+  concern, so nothing private the person said is repeated. Use `"set"` for agents children use.
 
 Changes apply without a restart.
 
@@ -1958,6 +1979,50 @@ in the session database`.
 
 Changes under `storage` require a gateway restart
 (see [What hot-applies vs what needs a restart](/run/gateway/configuration#what-hot-applies-vs-what-needs-a-restart)).
+
+`session.storage.cache: "redis"` (Postgres only) also caches core context assembly's closed
+entry chunks — fail-open, anchor-validated, no extra keys; see
+[Session storage](https://docs.wednesdayai.dev/admin/gateway/session-storage#redis-hot-cache).
+
+---
+
+## Media
+
+```json5
+{
+  media: {
+    storage: {
+      mode: "store", // legacy (default) | store
+      root: "/srv/wednesdayai/media", // optional
+    },
+  },
+}
+```
+
+- `media.storage.mode`: with `store`, files that people send in chats, in the web client and in channels,
+  also go into the media store, and so do new
+  [copies of Outlook attachments](/build/reference/inbox-ms365#copies-of-attachments). `legacy` keeps chat files
+  only in the media folder and attachments only in the inbox folder, as before.
+  - The agent still works with the file in the media folder, so chat files take space twice.
+  - It covers messages an agent answers. A group message that no agent answers is not stored.
+  - iMessage files are copied out of the Messages folder first, because Messages may delete them. When
+    Messages runs on another Mac (`remoteHost`), its files are not stored.
+  - The web client uploads its images, and those are stored. An image that an API client sends inside
+    the message is stored only when the model cannot see images itself.
+  - If a file cannot be stored, the message still goes through and the gateway log says why.
+  - You can switch back at any time. Stored files stay readable.
+  - Files from before you turned it on stay where they are until you copy them with
+    [`wednesdayai media migrate`](/reference/commands/media).
+- `media.storage.root`: the folder where the media store keeps files. Use an absolute path or one that
+  starts with `~/`. Default: `media-store` in the state directory (`~/.openclaw/media-store`).
+- The session database lists the files, so back up the database and this folder together.
+  [`wednesdayai media doctor`](/reference/commands/media#wednesdayai-media-doctor) checks that they match.
+- The database remembers its folder by a marker file, `store/<id>`. If the marker is missing, the
+  gateway refuses to save, show or clean up files and logs `MEDIA_BACKEND_UNREACHABLE`. This happens
+  when a network drive is not mounted or the path is wrong.
+- To move the folder: stop the gateway, move everything in it, set `root`, start the gateway.
+- Gateways that share a database must share this folder. Do not give each one its own copy.
+- A change applies at once, without a restart.
 
 ---
 
@@ -2260,7 +2325,7 @@ Local onboarding defaults new local configs to `tools.profile: "messaging"` when
 | `group:runtime`    | `exec`, `process` (`bash` is accepted as an alias for `exec`)                                                                                                                            |
 | `group:fs`         | `read`, `write`, `edit`, `delete`, `apply_patch`                                                                                                                                         |
 | `group:sessions`   | `sessions_list`, `sessions_history`, `sessions_send`, `agents_nudge`, `sessions_spawn`, `session_status`                                                                                 |
-| `group:memory`     | `memory_search`, `memory_get`                                                                                                                                                            |
+| `group:memory`     | `memory_search`, `memory_get`, `history_search`, `history_describe`, `history_ask`                                                                                                       |
 | `group:web`        | `web_search`, `web_fetch`                                                                                                                                                                |
 | `group:ui`         | `browser`, `canvas`                                                                                                                                                                      |
 | `group:automation` | `cron`, `gateway`                                                                                                                                                                        |
@@ -2406,6 +2471,18 @@ Settings can be defined globally in `tools.loopDetection` and overridden per-age
 }
 ```
 
+### `tools.maps`
+
+`tools.maps.apiKey` (string or SecretRef, falls back to `GOOGLE_MAPS_API_KEY`) is a Google Maps
+Platform key with the Geocoding API enabled. The gateway uses it to find the position of the home a
+person saves in My account, so events in a canvas show how far away they are. The address goes to
+Google when the person saves it, and again when they open a canvas with places and the kept position is
+over 30 days old or the last lookup got no answer (at most every 10 minutes). Without a key, nothing is
+sent, and events show the place and no distance.
+
+Enable the Places API (New) for the same key to suggest suburbs and addresses while a person types
+their home. What they type goes to Google as they pause. If that API is off, the box takes plain text.
+
 ### `tools.media`
 
 Configures inbound media understanding (image/audio/video). The vendor providers referenced by
@@ -2505,8 +2582,9 @@ Notes:
 
 - `self`: only the current session key.
 - `tree`: current session + sessions spawned by the current session (subagents).
-- `agent`: any session belonging to the current agent id (can include other users if you run per-sender sessions under the same agent id).
+- `agent`: any session belonging to the current agent id.
 - `all`: any session. Cross-agent targeting still requires `tools.agentToAgent`.
+- No value reaches another person's sessions, and a group or channel turn reaches only its own chat. See [People and groups](/build/concepts/session-tool#people-and-groups).
 - Sandbox clamp: when the current session is sandboxed and `agents.defaults.sandbox.sessionToolsVisibility="spawned"`, visibility is forced to `tree` even if `tools.sessions.visibility="all"`.
 
 ### `tools.sessions_spawn`
@@ -2992,6 +3070,11 @@ See [Local Models](/run/gateway/local-models). TL;DR: run MiniMax M2.5 via LM St
   through `api.runtime.signals.nudge`; default deny. Each wake is a durable `agent.turn` nudge.
   Bundled plugins may ship a manifest-declared default used only when this key is unset (an
   explicit empty list revokes it). See [Agent coordination](/build/concepts/agent-coordination).
+- `plugins.entries.<id>.grants.ownTaskRuns`: lets this plugin run an agent on a task its owner started
+  (`api.runtime.sessions.runOwnTask`); default deny, no wildcards. `people` maps a
+  `session.identityLinks` key to the agent ids that may work on that person's tasks and read their
+  memory of that person. `sealedAgents` lists the agent ids that may do research runs with no person,
+  memory or workspace files.
 - `plugins.slots.memory`: pick the active memory plugin id, or `"none"` to disable memory plugins.
 - `plugins.slots.contextEngine`: pick the active context-engine plugin id, or `"none"` to disable
   context-engine plugins. Unlike `plugins.slots.memory` there is no default id: unset means the
@@ -3220,13 +3303,19 @@ See [Network egress policy](/run/gateway/security/network-egress-policy) for the
 - `webClient.accountLinking`: lets a linked web-client user link their own chat accounts with `/link` codes (web client Account menu → Linked accounts → `identity.link.claim`). Default `true`. Set `false` to keep all linking operator-only: `/link` and the claim RPC both answer `Account linking is turned off on this gateway.` Operator commands (`identity add/link/unlink`, `devices link`, `pairing approve`) are unaffected. See [Identities](/run/gateway/identity).
 - `webClient.pluginUi.allow`: plugin ids whose chat UI browser module (manifest `chatUi.entry`) the web client may load. Default **none**: an unlisted plugin contributes no chat panels and its UI assets answer 404. Plugin chat UI calls are dispatched per user (`plugins.chatUi.request` injects the signed-in user's identity); allow only plugins you trust. Take effect when the gateway applies the config, plus a web client reload. See the developer guide [Chat UI plugins](/build/plugins/chat-ui).
 - `webClient.shell`: which web-client layout this gateway offers, sent to the client in every hello. Default `"classic"` (also when unset): the current layout. `"v2"`: the new layout (Home, Chat, Apps and Me tabs along the bottom on phones, a side rail on wider screens) for every device whose user has not picked a layout; a user who picked one keeps it. `"force-classic"`: the rollback - every device gets the classic layout whatever its user picked or the address says, and the layout switches are hidden. `"force-v2"`: every device gets the new layout whatever its user picked or the address says, and the classic layout option is hidden. A change reaches open pages at their next reconnect, where the layout switches in place and keeps any unsent message. Users can also open the client with `?shell=v2` or `?shell=classic` for one visit. See [Using the web client](/use/web-client#the-new-layout-preview).
-- `webClient.chatControls`: chat controls you fix for web-client users (the web client and the Glass app). Each lock hides the control, and the gateway refuses that change from web-client users, including typed `/model`, `/think` and `/reasoning`; the agent's own model, `thinkingDefault` and `reasoningDefault` apply. The Control UI and the CLI keep every control.
+- `webClient.chatControls`: chat controls you fix for web-client users (the web client and the WednesdayAI mobile application). Each lock hides the control, and the gateway refuses that change from web-client users, including typed `/model`, `/think` and `/reasoning`; the agent's own model and `thinkingDefault` apply, and reasoning follows the model's default. The Control UI and the CLI keep every control.
   - `lockModel`: hide the model picker.
   - `lockThinking`: hide the thinking level picker.
   - `lockReasoning`: hide **Send reasoning**.
-  - `toolCalls`: `"hide"`, `"status"`, `"minimum"`, `"collapsed"` or `"full"`: fix how the chat shows tool calls and hide that choice.
-  - `showThinking`: `true` or `false`: fix **Show thinking** and hide that choice.
-    A lock applies from the next change; a value a user saved on a chat before you set the lock stays on that chat. The web client hides these controls and applies `toolCalls` and `showThinking` in the new layout only, so set `shell` to `"force-v2"` with them; the gateway enforces the three locks whatever the client.
+  - `showSendReasoningSwitch`: `true` shows the **Send reasoning** switch in the chat's **⋯** menu. Default `false`: the new layout has no switch, and a chat that still has it on is turned off when it is opened there. Ignored while `lockReasoning` is on.
+  - `toolCalls`: `"hide"`, `"status"`, `"minimum"`, `"collapsed"` or `"full"`: fix how the chat shows tool calls and hide that choice. With `"hide"` or `"status"` the gateway also stops sending web-client users what each tool was given and what it returned, in chat history and live updates; they get the step's name, whether it failed, its timing and a short hint for a few tools (a web search's words, a website's name, how many photos, or that a deleted file was the agent's own setup file). `"minimum"`, `"collapsed"` and `"full"` still send it, because those views can open it.
+  - `showThinking`: `true` or `false`: fix **Show thinking** and hide that choice. With `false` the gateway also stops sending the model's thinking to web-client users.
+  - `showThinkingSwitch`: `true` shows the **Show thinking** switch in the chat's **⋯** menu, so each person can see the model's thinking. Default `false`: the new layout keeps thinking hidden, whatever a person chose before. Ignored while `showThinking` is set.
+  - `scrollButtons`: `true` or `false`: fix the chat's **Scroll buttons** (Scroll to bottom / Previous message). Unset, the buttons are on. There is no switch for them in the new layout unless `showScrollButtonsSwitch` is on.
+  - `showScrollButtonsSwitch`: `true` shows the **Scroll buttons** switch in the chat's **⋯** menu, so each person can turn the buttons off. Default `false`. Ignored while `scrollButtons` is set.
+    A lock applies from the next change; a value a user saved on a chat before you set the lock stays on that chat. The web client hides these controls and applies `toolCalls`, `showThinking` and `scrollButtons` in the new layout only, so set `shell` to `"force-v2"` with them; the gateway enforces the three locks, and withholds tool data and thinking, whatever the client. The Control UI and the CLI still receive everything.
+- `service.accountType`: the kind of account this service is, shown beside the service in My account in the web client and the WednesdayAI mobile application: `"personal"` (default) for one person or a household run by its owner, `"family"` for a family service such as Pebble, `"practice"` for a professional practice. It is a label only and changes no permissions. Unlike other `gateway.*` keys it needs no restart: open apps pick up a change at their next reconnect.
+- `service.name`: the name people see for this service in the web client (the WednesdayAI mobile application reads it from its next settings update; for example `"Rudduck family"` or `"Pebble"`), up to 64 characters, in place of its address. Unset or empty shows the address. My account keeps the address on the service's row. Like `service.accountType`, it needs no restart: open apps pick it up at their next reconnect.
 - `controlUiV2.enabled`: serve the control UI v2 operator console from this gateway, same-origin, at `controlUiV2.basePath`. Default `true`: the v2 console is the daily console and owns the gateway root. Set it to `false` to serve no operator console. The classic console was removed (ADR 1771), so `gateway.controlUi` is admission-only and `controlUiV2` is the only console mount. The console connects as the `openclaw-control-ui` client, so admission, scopes and auth modes are governed by `controlUi.allowedOrigins` and friends; there is no separate allowlist. A non-loopback bind with the console enabled still requires `controlUi.allowedOrigins` at startup. See [Control UI v2](/run/web/control-ui-v2).
 - `controlUiV2.basePath`: public path the console is mounted under. Default: the gateway root; the v2 console mounts at `/v2/control` instead when an enabled `webClient` explicitly claims `/` with its `basePath`, so a config that pinned the removed classic console to the root now serves v2 at the root. Must be a single-slash path: it must start with `/`, and a `//` prefix, backslashes, whitespace or control characters, `.` or `..` segments, and query or fragment characters are rejected when the config loads. It may not equal, contain, or be contained by another active SPA mount (`webClient.basePath`); a collision is rejected when the config loads, naming both keys. `gateway.*` changes need a gateway restart.
 - `controlUiV2.root`: directory holding the built console (`index.html` plus `assets/`). Optional: unset, the gateway serves the bundle packaged with this install (`dist/control-ui-v2`) and answers `503` naming `pnpm control:build:packaged` only when that is missing too. An explicit `root` always wins - including when it is broken, which answers `503` with that reason.
@@ -3420,7 +3509,7 @@ Auth: `Authorization: Bearer <token>` or `x-openclaw-token: <token>`.
 - Non-loopback binds: canvas routes require Gateway auth (token/password/trusted-proxy), same as other Gateway HTTP surfaces.
 - Node WebViews typically don't send auth headers; after a node is paired and connected, the Gateway advertises node-scoped capability URLs for canvas/A2UI access.
 - Capability URLs are bound to the active node WS session and expire quickly. IP-based fallback is not used.
-- Injects live-reload client into served HTML.
+- Injects live-reload client into served HTML. Live reload accepts a browser only when the page origin matches the `Host` header or is listed in `gateway.controlUi.allowedOrigins`; behind a proxy that changes `Host`, list the public origin there.
 - Auto-creates starter `index.html` when empty.
 - Also serves A2UI at `/__openclaw__/a2ui/`.
 - Changes require a gateway restart.

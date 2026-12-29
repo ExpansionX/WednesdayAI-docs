@@ -144,6 +144,13 @@ UUID and every request is a new turn.
 - The dedupe scope is **the life of the durable row, not a time window**. Processed `agent.turn`
   rows are not pruned, so the same requester can never re-admit the same key. There is no TTL and
   no window reset.
+- A repeat is **reported, not silently dropped**. Before admitting, the seam reads the row that
+  already carries the key: when the text matches, the answer is `status: "duplicate"` with the
+  original work id and no new turn; when it differs, the new text is discarded and the sender is
+  refused with `dedupe-key-reused` (the `agent.nudge` RPC maps it to `CONFLICT`). The stored
+  first text is the one delivered — use a new key per distinct message (for example a timestamp
+  bucket). One exception: if the original row is a claimable orphan (never claimed, or its lease
+  expired), the repeat starts the claim chain for that row so it is still delivered once.
 - One requester's key can never suppress another requester's nudge: the key is requester-scoped.
   Two plugins that both send `dedupeKey: "deploy-finished"` each admit their own turn.
 - Prefer keys derived from the triggering event (a commit id, a ticket id, a timestamp bucket) so
@@ -211,8 +218,15 @@ Nudge accepted for session agent:main:main (work agent-turn:nudge:operator:dedup
 ```
 
 The response confirms durable admission: the work id is the idempotency key of the persisted
-`agent.turn` row. Running the same command a second time with the same `--dedupe-key` prints the
-same work id, and the store still holds exactly one row:
+`agent.turn` row. Running the same command a second time with the same `--dedupe-key` prints a
+not-sent-again line naming the same work id, and the store still holds exactly one row:
+
+```text
+Nudge not sent again: dedupe key already used for session agent:main:main (work agent-turn:nudge:operator:dedupe:99a9adce02b7215ea34ab00eb9e162c4).
+```
+
+Repeating the key with **different** text exits non-zero with `Error: dedupe-key-reused`
+(RPC `CONFLICT`). The store shows the single admitted row:
 
 ```text
 $ sqlite3 "$OPENCLAW_STATE_DIR/sessions.db" \

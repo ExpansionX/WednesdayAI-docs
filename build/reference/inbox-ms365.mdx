@@ -32,8 +32,8 @@ in environment-managed secret management and reference them from config.
    **Yes** and save. Device-code sign-in runs WITHOUT a client secret, so Entra rejects
    it unless the app is enabled as a public client — skipping this step leaves the first
    sign-in failing.
-5. Add **delegated** Graph permissions: `Mail.ReadWrite`, `Mail.Send`, `Calendars.Read`,
-   `offline_access`, `openid`, `profile`. Grant admin consent if your tenant requires it.
+5. Add **delegated** Graph permissions: `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`
+   (`Calendars.Read` is enough if people won't add events), `offline_access`, `openid`, `profile`. Grant admin consent if your tenant requires it.
 6. Copy the **Application (client) ID** — it becomes `inbox.ms365.clientId`, set once for the
    whole deployment.
 
@@ -44,16 +44,31 @@ only needed for the legacy app-only mailbox (below).
 ## 2. Accounts in the inbox database
 
 Every mailbox is one row in the `ms365_accounts` table of the inbox database (SQLite or
-Postgres, the same database `inbox.storage` selects). The row is keyed by a **slot label** —
-`work`, `home`, `invoices`, anything you like — and that label is also the account id of the
-mail it ingests (`ms365:work:<message id>`) and of its owner binding. Slot labels are
-lowercase letters, digits and hyphen, at most 32 characters, starting with a letter or digit.
+Postgres, the same database `inbox.storage` selects). An account has two labels:
+
+- **Id** — a UUID made when the account is added. It never changes, and it is what the mail
+  (`ms365:<id>:<message id>`), cursors and owner bindings point at. An account that existed
+  before ids were introduced keeps its old label as its id (for example `default` or `work`).
+- **Name** — what people see and type: `Work`, `Home`, `Invoices`. 1 to 40 characters on one
+  line, unique among the accounts you have now (upper and lower case count as the same). You
+  can change it at any time, and a removed account's name can be used again straight away.
+
+The account and backfill commands, and the agent's account and backfill tools, accept either. If
+one account's name is another account's id, the name wins there; the gateway methods prefer the
+id. Filters on stored mail (`inbox list --account`, the `accountId` of `inbox.list`) and owner
+bindings take the id.
+
+What ties an account to a mailbox is the Microsoft **tenant id plus user object id** from the
+sign-in, never the name or the address.
 
 The row holds the tenant id and user object id read from the sign-in `id_token`, the client
 id, the username, the account state, the last failure reason, the last-verified time and the
 token set, sealed with AES-256-GCM. The owning person is stored in the inbox owner bindings:
-adding an account writes the binding for both `ms365:<slot>` and `ms365-calendar:<slot>`
-before any mail is ingested. The owner must be a configured identity (`session.identityLinks`
+adding an account writes the binding for both `ms365:<id>` and `ms365-calendar:<id>`
+before any mail is ingested. Once the account is signed in, and at each gateway start, the same
+bindings are added to `inbox.owners` in the config, which Relationships reads. An entry you
+already have there is left alone, and one you removed with `inbox owners
+unbind` stays removed. The owner must be a configured identity (`session.identityLinks`
 key, matched case-insensitively and stored in its configured case); an unknown owner is
 refused with `unknown-owner`.
 
@@ -81,16 +96,16 @@ checkpoints and calendar state are all account-scoped.
 The `inbox.ms365` block is also the inbox enablement: ms365 is a dedicated inbox-only
 source, so no `inbox.sources.ms365` key is required or read.
 
-| Key                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `inbox.ms365.clientId`        | The Entra application (client) id, once per deployment. Required.                                                                                                                                                                                                                                                                                                                                                      |
-| `inbox.ms365.tenantId`        | The authority used for **new** sign-ins: a tenant GUID or domain, `organizations` (default), `common` or `consumers`. Optional. Each account then refreshes against its **own** tenant, read from the sign-in `id_token` and stored on its row — changing this key never affects existing accounts.                                                                                                                    |
-| `inbox.ms365.authMode`        | `"delegated"` (default) or `"appOnly"`.                                                                                                                                                                                                                                                                                                                                                                                |
-| `inbox.ms365.scopes`          | Delegated OAuth scopes. Default `["Mail.ReadWrite","Mail.Send","offline_access"]`; `openid profile offline_access` are always added. Keep `offline_access`: the Microsoft identity v2 endpoint issues refresh tokens **only when the initial token request grants `offline_access`**. Add `Calendars.Read` here for calendar sync. App-only mode ignores this key and requests `https://graph.microsoft.com/.default`. |
-| `inbox.ms365.notificationUrl` | Full public HTTPS URL of the ms365 webhook route (e.g. `https://gateway.example.com/plugins/inbox/ms365-graph`). When unset, the source runs delta-poll-only.                                                                                                                                                                                                                                                          |
-| `inbox.ms365.mailbox`         | App-only only: the mailbox Graph should operate on.                                                                                                                                                                                                                                                                                                                                                                    |
-| `inbox.ms365.clientSecret`    | App-only only: the client secret for client-credential tokens (sensitive; keep it out of committed config).                                                                                                                                                                                                                                                                                                            |
-| `inbox.ms365.tokenStorePath`  | **Deprecated.** Tokens live in the inbox database (`ms365_accounts`). The key only names the legacy token file the one-time migration reads (default `<stateDir>/inbox/ms365-token.json`); remove it. The plugin logs a warning per deprecated key at load.                                                                                                                                                            |
+| Key                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `inbox.ms365.clientId`        | The Entra application (client) id, once per deployment. Required.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `inbox.ms365.tenantId`        | The authority used for **new** sign-ins: a tenant GUID or domain, `organizations` (default), `common` or `consumers`. Optional. Each account then refreshes against its **own** tenant, read from the sign-in `id_token` and stored on its row — changing this key never affects existing accounts.                                                                                                                                                                            |
+| `inbox.ms365.authMode`        | `"delegated"` (default) or `"appOnly"`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `inbox.ms365.scopes`          | Delegated OAuth scopes. Default `["Mail.ReadWrite","Mail.Send","offline_access"]`; `openid profile offline_access` are always added. Keep `offline_access`: the Microsoft identity v2 endpoint issues refresh tokens **only when the initial token request grants `offline_access`**. Add `Calendars.Read` here for calendar sync, or `Calendars.ReadWrite` to also let people add events. App-only mode ignores this key and requests `https://graph.microsoft.com/.default`. |
+| `inbox.ms365.notificationUrl` | Full public HTTPS URL of the ms365 webhook route (e.g. `https://gateway.example.com/plugins/inbox/ms365-graph`). When unset, the source runs delta-poll-only.                                                                                                                                                                                                                                                                                                                  |
+| `inbox.ms365.mailbox`         | App-only only: the mailbox Graph should operate on.                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `inbox.ms365.clientSecret`    | App-only only: the client secret for client-credential tokens (sensitive; keep it out of committed config).                                                                                                                                                                                                                                                                                                                                                                    |
+| `inbox.ms365.tokenStorePath`  | **Deprecated.** Tokens live in the inbox database (`ms365_accounts`). The key only names the legacy token file the one-time migration reads (default `<stateDir>/inbox/ms365-token.json`); remove it. The plugin logs a warning per deprecated key at load.                                                                                                                                                                                                                    |
 
 ### Authority semantics
 
@@ -153,41 +168,59 @@ admin (operator) connection when driven by the gateway methods or CLI.
 
   ```bash
   wednesdayai inbox ms365 accounts list
-  wednesdayai inbox ms365 accounts add work --owner <person>
-  wednesdayai inbox ms365 accounts signin work
-  wednesdayai inbox ms365 accounts status work
-  wednesdayai inbox ms365 accounts remove work
+  wednesdayai inbox ms365 accounts add Work --owner <person>
+  wednesdayai inbox ms365 accounts signin Work
+  wednesdayai inbox ms365 accounts status Work
+  wednesdayai inbox ms365 accounts update Work --name "Work mail" --owner <person>
+  wednesdayai inbox ms365 accounts remove "Work mail"
   ```
 
   `add` and `signin` print the URL and code, then poll the account status every 5 seconds
   until the account is active, signed out again, or the code expired. Every subcommand takes
   `--json`. See [`ms365 accounts`](/reference/commands/inbox#ms365-accounts).
 
-- **Control UI.** Open **Channels**. The **Microsoft 365** panel lists every account with its
-  state, username, last-verified time and failure reason, and has **Sign in** and **Remove**
-  per row. The panel needs an operator connection with `operator.admin`. Adding accounts
-  stays on the agent and the CLI, because `add` needs an owner person.
+- **Control UI.** Open **Channels**. In the **Microsoft 365 inbox** panel, choose **Add
+  account**, give it a name and choose whose mail it is, then follow the sign-in code. The
+  panel lists every account with its name, address, owner, state, last sign-in check and
+  failure reason, and has **Edit** (name and owner), **Sign in** (**Sign in again** once
+  signed in) and **Remove** per row. After a first sign-in it asks how much older mail to
+  bring in, shows how far the import is, and has **Stop**. It needs an operator connection with `operator.admin`. A delegated account moved over
+  from the older single-account setup shows **Address not recorded** until it signs in again,
+  because the address is stored at sign-in.
 
 A device code expires after about 15 minutes; start again after that. One sign-in runs per
-account at a time (a second start for the same slot returns the pending code); different
+account at a time (a second start for the same account returns the pending code); different
 accounts can have pending codes at the same time.
 
 After the code is accepted, the account is verified with one Graph call
 (`GET /me/mailFolders/inbox?$select=id`) before it starts syncing. On success the account is
-`active`, a nudge confirms the sign-in, and new mail syncs within 15 minutes. Older mail is
-imported only on request: `wednesdayai inbox backfill --source ms365 --account <slot>`.
-A re-added or re-consented account that already has a stored identity must sign in as the
-same identity and reach the same mailbox; otherwise the sign-in is refused (`duplicate-account`
-or `account-mismatch`).
+`active`, a nudge confirms the sign-in, and new mail syncs within 6 minutes. Older mail is
+imported only on request: from the Channels page, or with
+`wednesdayai inbox backfill --source ms365 --account <account>`.
+An account that has reached its mailbox keeps that identity: signing in again must use the same
+identity and reach the same mailbox, otherwise the sign-in is refused (`account-mismatch`).
+Signing in to a new account with an address that is already connected is refused as
+`duplicate-account`; sign in again on the same account with the right address.
 
 In app-only mode, `signin` runs no device code: it re-verifies the configured mailbox with
 the configured client secret (so fixing `inbox.ms365.clientSecret` plus a `signin`, or a
 gateway restart, recovers the account).
 
 Removing an account stops its syncing, deletes its stored sign-in and best-effort deletes
-its Graph subscriptions. Mail already ingested, its threads and its owner bindings are kept;
-the slot can be re-added later, but only by signing in as the same identity and reaching the
-same mailbox.
+its Graph subscriptions. Mail already ingested, its threads and its owner bindings are kept,
+and the name is free for another account.
+
+To bring a removed mailbox back, add an account under any name and sign in with the same
+address. When the sign-in reaches the same mailbox as the same Microsoft user (tenant id and
+user object id), the account gets its old id back, and its stored mail, calendar and cursors
+return with it under the new name. Its old owner bindings stay as they were; if the operator had
+unbound it, it goes to the owner of the new account. An account removed before its mailbox was
+ever verified has no mailbox on record, so its mail does not come back this way. The outcome
+says so (`restored`, "Welcome back" on the Channels page). Two cases are refused:
+
+- `owner-mismatch`: the stored mail belongs to another person. Change the new account's owner to
+  that person, then sign in again.
+- `duplicate-account`: the mailbox is already connected in another account.
 
 ### Account states
 
@@ -210,17 +243,18 @@ expiry.
 A failed account stops polling and surfaces its reason through the tool result, the account
 notice and one agent nudge. `failureReason` is one of:
 
-| Reason                        | Meaning                                                                                            | Recovery                                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `refresh-rejected`            | Microsoft rejected the refresh token (`invalid_grant`).                                            | Sign in again.                                                          |
-| `consent-revoked`             | Consent was withdrawn (AADSTS 65001).                                                              | Sign in again and re-consent.                                           |
-| `interaction-required`        | Entra wants a fresh interactive round (AADSTS 50076, 50079 or `interaction_required`).             | Sign in again; a fresh device code resolves it.                         |
-| `auth-errors`                 | Three consecutive Graph 401s, after one forced refresh-and-retry.                                  | Sign in again.                                                          |
-| `mailbox-unavailable`         | The verification call returned 403 or 404 (for example the mailbox is not enabled for Graph REST). | Check the mailbox licence and REST enablement, then sign in again.      |
-| `account-mismatch`            | The credentials now reach a different mailbox than the stored fingerprint.                         | Remove the account, then add it again under a (new) slot.               |
-| `duplicate-account`           | The same Entra identity is already bound to another slot.                                          | Use the existing slot instead.                                          |
-| `token-unreadable`            | The stored token cannot be decrypted (key changed, or the ciphertext does not match).              | Sign in again.                                                          |
-| `client-credentials-rejected` | App-only client secret rejected (`invalid_client`).                                                | Fix `inbox.ms365.clientSecret`, then `signin` (or restart the gateway). |
+| Reason                        | Meaning                                                                                            | Recovery                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `refresh-rejected`            | Microsoft rejected the refresh token (`invalid_grant`).                                            | Sign in again.                                                           |
+| `consent-revoked`             | Consent was withdrawn (AADSTS 65001).                                                              | Sign in again and re-consent.                                            |
+| `interaction-required`        | Entra wants a fresh interactive round (AADSTS 50076, 50079 or `interaction_required`).             | Sign in again; a fresh device code resolves it.                          |
+| `auth-errors`                 | Three consecutive Graph 401s, after one forced refresh-and-retry.                                  | Sign in again.                                                           |
+| `mailbox-unavailable`         | The verification call returned 403 or 404 (for example the mailbox is not enabled for Graph REST). | Check the mailbox licence and REST enablement, then sign in again.       |
+| `account-mismatch`            | The credentials now reach a different mailbox than the stored fingerprint.                         | Remove the account, then add it again.                                   |
+| `duplicate-account`           | The same mailbox is already connected in another account (`duplicateOf` in the account view).      | Sign in with a different address, or use the existing account.           |
+| `owner-mismatch`              | This mailbox was connected before, and its stored mail belongs to another person.                  | Change the owner to that person (`accounts update`), then sign in again. |
+| `token-unreadable`            | The stored token cannot be decrypted (key changed, or the ciphertext does not match).              | Sign in again.                                                           |
+| `client-credentials-rejected` | App-only client secret rejected (`invalid_client`).                                                | Fix `inbox.ms365.clientSecret`, then `signin` (or restart the gateway).  |
 
 The failure detail carries the OAuth error and the first AADSTS error code, never token or
 address text. Transient token-endpoint problems (5xx, throttling, network) change no state;
@@ -249,7 +283,7 @@ The `reason` field maps from the account state: `ms365-needs-signin` for `regist
 `needs-reauth`, `ms365-account-not-ready` for `pending-signin` and `verifying` (sign-in in
 progress; check with `status`), `ms365-account-removed` for `removing` and `removed`
 (the result points at `add`), `ms365-gateway-not-running` when the manager is not running,
-and `ms365-account-unknown` for an unknown slot (the result points at `list`).
+and `ms365-account-unknown` for an unknown account (the result points at `list`).
 
 Store-only tools (`inbox.list`, `inbox.list_unread`, `inbox.search`, stored-body
 `inbox.read`, `inbox.calendar.list`, `inbox.calendar.read`) attach an `accountNotices` array
@@ -264,7 +298,7 @@ sign-in. The episode counter is stored with the account, so a gateway restart do
 the same nudge again. On first activation the agent gets one confirmation nudge:
 
 ```text
-Microsoft 365 inbox account "work" is signed in and verified; new mail syncs within 15 minutes. Older mail is imported only if the user asks (inbox.backfill with source "ms365" and accountId "work").
+Microsoft 365 inbox account "work" is signed in and verified; new mail syncs within 6 minutes. Older mail is imported only if the user asks (inbox.backfill with source "ms365" and accountId "work").
 ```
 
 The nudge requires the `agentTurn.agents` grant for the inbox plugin. The bundled inbox
@@ -286,7 +320,7 @@ If the nudge is denied or cannot be queued, a warning records the reason.
 A deployment that configured the single legacy mailbox keeps everything on first start
 after this feature lands:
 
-- The mailbox becomes an account row named by the legacy id — `inbox.ms365.mailbox` when
+- The mailbox becomes an account whose id and first name are the legacy id — `inbox.ms365.mailbox` when
   set, otherwise `default` — so item ids, cursors and owner bindings are untouched.
 - Delta and subscription cursors are renamed to the account-scoped forms
   (`ms365-delta:<account>:<folder>`, `ms365-subscriptions:<account>`) in the same
@@ -318,7 +352,7 @@ manager).
 Generic steps, with no tenant or account values:
 
 1. Deploy the new build. The gateway log shows the import line above.
-2. Run `wednesdayai inbox ms365 accounts list`; the legacy slot shows `active`.
+2. Run `wednesdayai inbox ms365 accounts list`; the legacy account shows `active`.
 3. Check the stored item count for the account: unchanged, plus new mail.
 4. To add accounts in other tenants, switch the Entra app registration to **multi-tenant**
    (and add personal accounts to the audience if wanted), then set the authority:
@@ -353,16 +387,23 @@ unaffected. With a single-tenant app, new sign-ins only work against the app hom
 
 ## Polling backoff
 
-Each active account polls its folders every 15 minutes. After a failed pass (Graph 5xx,
+Each active account polls every mail folder every 6 minutes. After a failed pass (Graph 5xx,
 network, token endpoint) that account waits longer before the next attempt. The wait doubles
 from 15 minutes up to a cap of 2 hours, with some randomness so attempts do not line up, and
 is never shorter than a Graph `Retry-After`. These waits are minimum cooldowns: the next
-attempt runs on the first 15-minute poll after the cooldown ends, so actual spacing can
+attempt runs on the first 6-minute poll after the cooldown ends, so actual spacing can
 include another poll interval. Each failure logs one warning with the earliest retry time.
 Renewal has its own cooldown, so delta failures do not suppress the daily renewal. A
-successful pass resets its own cooldown. A Graph `429` pauses every Graph call for that
+successful pass resets its own cooldown. A Graph `429`, or a `503`/`504` with `Retry-After`,
+pauses every Graph call for that
 account (live ingest, actions, backfill) until the `Retry-After` window ends; other accounts
 keep polling. A signed-out account makes no Graph calls at all.
+
+To stay well inside Graph's per-mailbox limits (10,000 requests in 10 minutes, 4 at once), the
+gateway sends at most 3 Graph requests at once per account (a backfill uses one more). Read and
+category changes to mail it already holds are taken from the delta page, so only new, edited or
+moved messages are fetched. If a message is edited and also read or recategorized between two
+polls, the edited text is not picked up.
 
 ## First sync
 
@@ -373,7 +414,7 @@ the folder's first page, so a retry after a failed first page keeps it. Mail rec
 that point on reaches the live ingest, so a first sync never floods consumers with push
 alerts, classification or nudges for old messages. Mail that
 already exists in the mailbox is imported separately with
-`wednesdayai inbox backfill --source ms365 --account <slot>`, which never fans out as live
+`wednesdayai inbox backfill --source ms365 --account <account>`, which never fans out as live
 signal. When the baseline completes, the log records it:
 
 ```text
@@ -382,6 +423,55 @@ ms365 delta baseline established; existing mail is not imported (run: openclaw i
 
 If Graph later resets the folder's sync state, the next round resyncs deletion-free and
 re-ingests only mail received since the last sync point minus 10 minutes.
+
+## Junk, drafts and deleted mail
+
+Mail from every folder is stored, and it is never removed when it goes from the mailbox. Three
+kinds are set aside, with everything in the folders inside them:
+
+| Outlook folder    | `folder` on the item | In lists, unread counts, sorting and alerts | Agent search       |
+| ----------------- | -------------------- | ------------------------------------------- | ------------------ |
+| Junk Email        | `junk`               | no                                          | only `includeJunk` |
+| Drafts and Outbox | `drafts`             | no                                          | yes                |
+| Deleted Items     | `deleted`            | no                                          | yes                |
+
+- A message that moves between folders keeps its row, and its `folder` follows. Moving it out of
+  Junk Email or Deleted Items puts it back where it was.
+- One draft is one row. Each edit replaces the text, and older wordings are not kept. A draft that
+  is sent becomes the sent message, or, if Outlook gives the sent copy a new id, the draft drops out of
+  search and the sent copy is found.
+- Junk and drafts offer no `reply`.
+- Mail that is gone from the mailbox altogether is marked `deleted: true`; see
+  [Retention and deletion](/build/reference/inbox-api#retention-and-deletion).
+
+When a whole folder is deleted in Outlook, Microsoft does not report its messages one by one. They
+stay here with the folder they had until an import finds them again in Deleted Items.
+
+## Copies of attachments
+
+The gateway keeps a copy of every attachment, so it still opens after the mail is gone from
+Outlook. Copies are made in the background, within about a minute for new mail. After a large
+import they can take hours: files are fetched one at a time, those in Deleted Items and Junk Email
+first, because Outlook empties these folders by itself.
+
+- The files are in `<state dir>/inbox/attachments`, readable only by the user the gateway runs as.
+  Plan disk space for all attachments of the mailbox, and include the folder in your backup.
+- When [`media.storage.mode`](/run/gateway/configuration-reference#media) is `store`, new copies go into the
+  media store instead, once per mailbox owner however often the same file arrives.
+  [`wednesdayai media migrate`](/reference/commands/media) also copies the older ones there. Copies made before
+  stay in the folder above and keep working. Attachments in the media store are never deleted. An
+  agent that opens one gets a file in `<state dir>/inbox/opened`, which is removed a day after its
+  last use; do not back that folder up. If the media store cannot take a file, the copy goes into
+  the folder above and the log says so.
+- Copying stops while the disk of the state directory has less than 5 GB free, with one warning in the log
+  (`inbox/attachments`), and goes on by itself when there is room.
+- When a file cannot be fetched, the rest of its message is still copied, and that file is tried
+  again after 5 minutes, then at growing intervals up to a day. After three such messages in a row,
+  or when Microsoft asks to slow down, that mailbox rests until the next minute. A link to a cloud file (OneDrive, SharePoint) has no file to copy.
+- When a draft's attachments change, the copies of the old ones stay on the disk.
+
+There is nothing to turn on. Agents get the files with `inbox.fetch_attachment`, people in the Inbox
+app.
 
 ## Change notifications (webhook route)
 
@@ -408,7 +498,11 @@ each notification entry is dispatched to the account that owns its subscription 
   cursor rows so restarts resume without duplicates. A 409 on create (lost create
   response) is recovered by adopting the ownership-verified existing subscription, never
   by creating a duplicate.
-- **Delta fallback** — each folder of each account is polled in slim paged rounds: delta
+- **Delta fallback** — every folder of each account is polled in slim paged rounds: Inbox and Sent
+  Items first, then every other folder. The folder list is read again on each poll, so a new
+  folder is picked up (its first round is a baseline) and a folder that was deleted is passed over.
+  Mail that is new here and found in one of the other folders raises no alert, because it can be
+  old mail that was just filed. Delta
   requests select `isRead,categories,parentFolderId,receivedDateTime` and carry
   `Prefer: odata.maxpagesize=100`, and one page is fetched per request. Every page commits its
   checkpoint to the account-scoped cursor row as JSON
@@ -418,11 +512,15 @@ each notification entry is dispatched to the account that owns its subscription 
   resumes from the last committed page
   on the next poll instead of restarting at page 1. `@removed` entries
   are verified at mailbox level before account-scoped replica tombstoning (rows are marked
-  deleted, never removed; a moved message keeps its row). A Graph sync reset (`410`, or a
+  deleted, never removed). Only a `404` for the message itself (`ErrorItemNotFound`) counts as a
+  deletion; a mailbox-level `404` fails the pass and is retried. A message that was moved keeps
+  its row, which is refreshed at once (archived, read state, categories), with or without change
+  notifications. A Graph sync reset (`410`, or a
   40X `syncStateNotFound`/`resyncRequired`) restarts the folder once as a deletion-free resync
   that re-ingests only mail received since the last sync point minus 10 minutes (legacy bare
   cursors take the full deletion-free resync). Folders fail independently. An ordinary error
-  on one folder does not block the others, and it still arms the polling cooldown. A
+  on one folder does not block the others. On Inbox or Sent Items it also arms the polling cooldown;
+  any other folder is tried again on the next poll. A
   signed-out or throttled account stops its own pass at once, because the sign-in gate and
   the throttle window own those cases; a signed-out skip does not arm the cooldown.
 
@@ -431,34 +529,76 @@ source runs delta-poll-only.
 
 ## Backfill
 
-`wednesdayai inbox backfill --source ms365 [--account <slot>] [--since <iso>] [--all]` pulls
+The Channels page starts an import for one account and shows it while it runs. It uses the
+gateway methods `inbox.backfill.start`, `list` and `stop`, which need an
+operator connection.
+
+An import started there or by the agent carries on by itself. It saves its place after every page
+of 100 messages, so usually at most one page is
+read again, and no message is stored twice:
+
+| What happens                         | What the import does                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| The gateway restarts or crashes      | It continues from the saved place when the gateway is back, with the same range                            |
+| Microsoft asks to slow down          | It waits at least as long as Microsoft asks, longer each time it is asked again, then continues            |
+| The network or Microsoft Graph fails | It tries again after 1 minute, then 2, 4 and so on, up to every 30 minutes, for as long as the fault lasts |
+| The account needs a new sign-in      | It looks once a minute and continues after the sign-in                                                     |
+| Someone chooses **Stop**             | It ends. Mail that arrived stays                                                                           |
+| The account is removed               | It ends, also while it waits                                                                               |
+
+After **Stop**, an import of everything resumes from its last checkpoint when you start it again;
+one with a start date begins again. A run of the `wednesdayai inbox backfill` command belongs to
+that command, so the gateway never carries it on. Do not run it for an account whose import is
+under way or waiting in the gateway: both keep their place in the same checkpoint, so the
+import may start over.
+
+The saved place holds a page link from Microsoft. When Microsoft no longer accepts it, for example
+after a long wait, the import reads that one folder again from its start, at most once a day.
+
+While it runs, the page shows how many messages have passed out of the total. For **Everything**
+the total is the item count Microsoft keeps for each folder in the walk. For a limited range it is
+Microsoft's count of the messages in that range (`$count` with the same date filter), which can be
+slightly off, so the page says "about". The total is read when the import starts and each time it carries on. The page shows
+only the messages so far when Microsoft gives no count, when more messages arrive than the total
+said, or when the run resumes one that was started by an earlier version.
+
+`wednesdayai inbox backfill --source ms365 [--account <account>] [--since <iso>] [--all]` pulls
 mailbox history into the inbox store with the manual, resumable, per-page checkpointed
 contract described in [Inbox API](https://docs.wednesdayai.dev/developers/reference/inbox-api#backfill). The ms365-specific
 behavior:
 
-- **Accounts** — `--account <slot>` selects one account; without it every `active` account
-  is walked. A slot that is not `active` ends the run at once with a typed needs-sign-in
+- **Accounts** — `--account <account>` selects one account by name or id; without it every
+  `active` account is walked. An account that is not `active` ends the run at once with a typed needs-sign-in
   error naming the account and the sign-in options; a rejected refresh in the CLI process is
   recorded on the account row, and the gateway nudge follows within one reconcile pass.
-- **Folder coverage** — the walk covers **Inbox** and then **Sent Items** — the same
-  folder set the **delta poll** covers. That parity holds for delta polling only: with
-  delegated auth and `notificationUrl` configured, the live change-notification
-  subscription targets the wholesale `me/messages` resource and verified notifications
-  ingest without a folder filter, so Archive-only mail can be ingested live even though
-  backfill never walks it.
+- **Folder coverage** — the walk covers **Inbox**, then **Sent Items**, then every other mail
+  folder: Archive, Junk Email, Deleted Items, Drafts and all subfolders included. Junk, drafts and
+  deleted mail arrive [marked as such](#junk-drafts-and-deleted-mail). An import made before these
+  were covered needs one more run for everything to bring them in.
+  Hidden folders and the separate online archive mailbox are not listed by Microsoft and are
+  not imported. Mail from outside the Inbox arrives as archived. In the other folders, a message counts as
+  sent when it comes from the sign-in address or an address seen in the newest 100 messages of
+  Sent Items. An address you
+  "send as" counts too, so mail that person sent you and you filed in a folder arrives as sent.
+- **Live coverage** — the delta poll covers the same folders. With delegated auth and
+  `notificationUrl` configured, the change-notification subscription targets the wholesale
+  `me/messages` resource, so mail in any folder arrives at once.
 - **Paging** — Graph list pages of `$top=100`, ordered by `receivedDateTime desc`, paged
   by the response's `@odata.nextLink` (which embeds the `$skiptoken`) and replayed
   verbatim — never re-assembled. With `--since`, the first page of each folder adds a
   server-side `$filter=receivedDateTime ge <since>`; a client-side timestamp guard under
   that filter drops anything older that a `$skiptoken` boundary still returns.
 - **Checkpoints** — the opaque resume position is JSON
-  `{"f":<folder index>,"link":<nextLink|null>}` in the account-scoped `backfill:<account>`
-  cursor row: the walk exhausts Inbox, advances to Sent Items, then reports done.
+  `{"f":<0 Inbox | 1 Sent Items | folder id>,"link":<nextLink|null>}`, plus
+  `"again":<epoch-ms>` in a folder that started over, in the account-scoped
+  `backfill:<account>` cursor row. The other folders are walked in id order, so a resumed run
+  finds its place even if folders were added or deleted.
 - **Throttling and sign-in**: pages use the same per-account Graph client rules as the live
   delta poll. The client retries once after a `Retry-After` of up to 30 s. A longer wait
-  ends the run with a typed throttling error and pauses that client until the window passes.
-  The checkpoint lets the next run resume from the last committed page. Backfill never
-  starts a sign-in; a signed-out account stops the run with the needs-sign-in error.
+  ends the command with a typed throttling error and pauses that client until the window passes;
+  an import in the gateway waits and carries on. The checkpoint lets the next run resume from
+  the last committed page. Backfill never starts a sign-in; a signed-out account stops the
+  command with the needs-sign-in error.
 - **Message shape** — backfill pages and the live `GET /me/messages/{id}` fetch send the same
   explicit `$select` (`MS365_MESSAGE_SELECT`, including `internetMessageHeaders`), so backfilled
   rows carry the same `raw_json` fields as live-ingested ones. Attachment metadata is hydrated
@@ -473,8 +613,8 @@ simply not a registered backfill source.
 ## Verify
 
 - `wednesdayai inbox ms365 accounts list` shows each account `active` with a recent
-  `lastVerifiedAt`; `status <slot>` names a failure reason when one is signed out.
-- `inbox.list` / `inbox.search` return ms365 items per account (`ms365:<slot>:<message id>`)
+  `lastVerifiedAt`; `status <account>` names a failure reason when one is signed out.
+- `inbox.list` / `inbox.search` return ms365 items per account (`ms365:<id>:<message id>`)
   alongside other sources.
 - After a migration, the gateway log shows the import line and the legacy token file is gone.
 - On first sync, the delta poll logs

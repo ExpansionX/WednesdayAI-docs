@@ -1,0 +1,78 @@
+---
+summary: "CLI reference for `wednesdayai media` (copy existing files into the media store, and check it)"
+read_when:
+  - You turned the media store on and want the files you already had in it
+  - You want to know whether stored files are missing or damaged
+  - You restored a database or a media folder from a backup
+title: "media"
+---
+
+# `wednesdayai media`
+
+Work with the media store: the place for chat files and inbox attachments when
+[`media.storage.mode`](/run/gateway/configuration-reference#media) is `store`. Both commands talk to the
+running gateway and need an operator with admin access.
+
+## `wednesdayai media migrate`
+
+Copy the files you already had into the media store. The original files stay where they are, so
+they take space twice.
+
+```bash
+wednesdayai media migrate            # only say what would be copied
+wednesdayai media migrate --execute  # copy
+```
+
+Set `media.storage.mode` to `store` before you copy. New files then go into the store by themselves,
+and one run brings in everything older.
+
+What it copies:
+
+- Chat files in `media/inbound` in the state directory.
+- Copies of Outlook attachments in `inbox/attachments`, for the owner of the mailbox.
+
+A file that arrived in the last 10 minutes is left for the next run, unless a chat already names it.
+
+You can stop the command and run it again: it copies only what is not stored yet, and puts back files whose
+stored bytes were lost. It stops by itself
+when less than 5 GB would be left on the disk. If a file fails, the gateway log says why.
+
+A chat file goes to the chat it was sent in, and to that chat's person, if the gateway still has a
+record that names the file. It finds one for older chats, and for the first file or two of a newer
+message. The time a file was saved must fit the message, so if you kept a copy of the folder, make it
+with the times preserved (`cp -p`, `rsync -a`). Files without a record are copied too, but belong to
+no chat, so the app shows them to nobody. The same goes for a file whose name has no id in it, such
+as `report.pdf` instead of `report---<id>.pdf`: a name alone can be guessed, so it does not prove
+which chat a file came from. The output says how many there are.
+
+Options:
+
+- `--execute`: copy. Without it nothing changes.
+- `--from <folder>`: also copy chat files from this folder on the gateway's machine, for example a copy
+  of `media/inbound` that you kept. Subfolders and links are skipped.
+- `--json`: print the totals per outcome, and in `notInChat` the names of the files that belong to no chat.
+
+The command ends with exit code 1 if a file failed or the disk is nearly full.
+
+## `wednesdayai media doctor`
+
+Look for stored files that are missing or damaged, and for files that the database does not list.
+
+```bash
+wednesdayai media doctor         # is every file there, with the right size?
+wednesdayai media doctor --deep  # also read every byte
+```
+
+It also shows how many files each owner has, their size, and the free space. It changes nothing.
+
+- **Missing, damaged or unreadable**: for an unreadable file, look in the gateway log first. Otherwise
+  run `media migrate --execute`, which puts missing and shortened files back while the originals are
+  still there, or restore the media folder from a backup. The command ends with exit code 1.
+- **Not in the database**: nothing deletes these files. They can be left over from a crash. They can
+  also be files that a database from an older backup no longer knows, so check before you delete any.
+
+Run it with `--deep` after you restore a backup or move the folder.
+
+Options: `--deep`, and `--json` for the full lists.
+
+Both commands also take `--url`, `--token` and `--timeout` (in milliseconds, for one step of the work).

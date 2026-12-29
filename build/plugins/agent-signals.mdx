@@ -94,7 +94,13 @@ followed by the body with every continuation line indented. The target turn rece
 
 ```ts
 type AuthorizedNudgeResult =
-  | { ok: true; agentId: string; sessionKey: string; workId: string; status: "queued" | "delayed" }
+  | {
+      ok: true;
+      agentId: string;
+      sessionKey: string;
+      workId: string;
+      status: "queued" | "delayed" | "duplicate";
+    }
   | {
       ok: false;
       reason:
@@ -104,13 +110,17 @@ type AuthorizedNudgeResult =
         | "session-agent-mismatch"
         | "depth-exceeded"
         | "rejected-overflow"
-        | "enqueue-failed";
+        | "enqueue-failed"
+        | "dedupe-key-reused";
     };
 ```
 
 The call is async but admits durably: a resolved `ok: true` means the `agent.turn` row is
 persisted (`status` reports `queued` when the claim chain starts immediately, `delayed` when the
-nudge waits behind an in-flight main turn), not that the turn has run. `workId` is the
+nudge waits behind an in-flight main turn), not that the turn has run. A repeat `dedupeKey` is
+reported instead of silently dropped: `status: "duplicate"` when the text matches (no new turn
+runs; the original work id is returned), or `ok: false` with reason `"dedupe-key-reused"` when
+the text differs and the new content was discarded. Use a new key per distinct message. `workId` is the
 `agent-turn:nudge:plugin:<pluginId>:<runId>` idempotency key — requester-scoped, so one plugin
 can never suppress another's nudge. The persona stays silent-unless-it-decides.
 
