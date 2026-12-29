@@ -15,6 +15,9 @@ sources:
   - src/gateway/task-pipeline-boot.ts
   - src/backbone/task-governor.ts
   - src/backbone/task-recovery.ts
+  - src/backbone/passes/queue-retention.ts
+  - src/config/sessions/queue-retention-store.ts
+  - src/config/sessions/bus-work-claims-schema.ts
   - src/config/sessions/task-run-time.ts
   - src/backbone/passes/cron-run.ts
   - src/backbone/passes/heartbeat-tick.ts
@@ -53,6 +56,9 @@ All keys live under `tasks` in the Gateway config. Defaults shown.
     restartLoop: {
       maxRestarts: 5, // llm-class passes are deferred past this...
       windowMinutes: 10, // ...many restarts within this window
+    },
+    queueRetention: {
+      dryRun: false, // true previews queue pruning without deleting rows
     },
     idle: {
       enabled: false, // start the idle monitor (fires the agent_idle hook)
@@ -345,11 +351,51 @@ wednesdayai-gateway`, `wednesdayai gateway stop`, `SIGTERM`, or `SIGINT`) wins o
   `requeue-after-backoff`). Same-instance resume, preemption requeues, and budget deferrals
   do not burn attempts.
 - Run event logs are pruned after 30 days by the bundled `task-runlog-retention` pass. The
-  30-day period is fixed in this release (there is no `tasks.*` retention key yet); use a
-  dry run to preview (`wednesdayai task run --dry-run task-runlog-retention`).
+  30-day period is fixed; use a dry run to preview
+  (`wednesdayai task run --dry-run task-runlog-retention`).
+- Queue rows are pruned by `queue-retention` at boot and daily: processed outbox rows after
+  7 days, and processed or dead-lettered work and its claims after 30 days. Each batch
+  handles at most 1,000 outbox rows and 1,000 work items, plus those items' claims.
+  Pending, claimed and failed work stays, as does work
+  with a pending or running task run. Preview with
+  `wednesdayai task run --dry-run queue-retention`: it logs
+  `queue-retention: dry_run mode, skipping prune` with per-table counts and deletes nothing.
+  `tasks.runEvents` exposes the `pass.metrics` items `outboxCount`, `workItemsCount` and
+  `claimsCount` for previews, or `outboxPruned`, `workItemsPruned` and `claimsPruned` for
+  execution. Before the upgraded Gateway's first start, set `tasks.queueRetention.dryRun: true`
+  to preview scheduled pruning, including the first boot. Set it back to `false`
+  and restart when ready to delete; it defaults to `false`.
 
 ## Troubleshooting
 
+- **Repeated claim rows:** startup deduplicates existing bus-work claims, keeping the newest
+  row per work item and consumer, then installs `ctx_bus_work_claims_work_consumer_uidx`.
+  On either SQL backend, this read-only query should return no rows:
+
+  ```sql
+  SELECT work_id, consumer_id, COUNT(*) AS duplicates
+  FROM ctx_bus_work_claims
+  GROUP BY work_id, consumer_id
+  HAVING COUNT(*) > 1;
+  ```
+
+  If duplicates remain after startup, check storage migration errors before retrying work.
+
+- **Going back to a version without `ctx_bus_work_claims_work_consumer_uidx`:** the older
+  Gateway adds a new claim row on every retry, and the unique index refuses it, so retried
+  work stops moving. Stop the Gateway, drop the index, then start the older version:
+
+  ```sql
+  DROP INDEX IF EXISTS ctx_bus_work_claims_work_consumer_uidx;
+  ```
+
+  For the same reason, stop the older Gateway before you run any command from the newer
+  version. The next start on the newer version removes duplicates and adds the index again.
+  Pruned rows do not come back unless you restore them from a backup.
+
+- **Legacy work with a NULL `retry_policy` reaches `dlq`:** failed work now dead-letters on
+  its fifth attempt instead of retrying forever. Attempts 1–4 retain the 1-second backoff.
+  Inspect the original failure before re-enqueuing.
 - **Runs stuck in `deferred` with rising `budget_denials`:** a window cap or the monthly
   ceiling is exhausted. Inspect `wednesdayai task status`, then
   `wednesdayai task budget reset --scope global` if intended.

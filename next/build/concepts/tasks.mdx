@@ -11,6 +11,9 @@ sources:
   - src/backbone/task-governor.ts
   - src/backbone/task-recovery.ts
   - src/backbone/retry-policy.ts
+  - src/backbone/passes/queue-retention.ts
+  - src/config/sessions/bus-work-claims-schema.ts
+  - src/acp/control-plane/agent-turn-recovery-adapter.ts
   - src/config/sessions/task-run-store.ts
   - src/config/sessions/task-run-types.ts
   - src/config/sessions/task-run-time.ts
@@ -161,6 +164,35 @@ Either exhaust path emits a `task.recovery_exhausted` diagnostic (`taskId`, `tas
 
 The bundled `task-runlog-retention` pass prunes `task_run_events` older than 30 days. In
 `dry_run` mode it reports the would-prune count without deleting.
+
+### Queue retention
+
+The `queue-retention` pass runs at boot and daily, pruning processed outbox rows older than
+7 days and processed or dead-lettered work older than 30 days, with their claims. Batches
+are limited to 1,000 outbox rows and 1,000 work items, plus those items' claims.
+Work with pending or running task runs is excluded.
+Pending, claimed and failed work is never retired by this pass.
+
+A dry run counts eligible rows without deleting them. Both preview counts and executed
+totals are recorded through `pass.metrics`, available in `tasks.runEvents`.
+`tasks.queueRetention.dryRun` defaults to `false`; set it before the upgraded Gateway's first
+start to preview the first scheduled prune. See [Task operations](/next/run/gateway/tasks#shutdown-and-recovery).
+
+### Bus work claims
+
+Each `(work_id, consumer_id)` has one claim row. Reclaiming updates that row and increments
+its attempt count. Closing a claim requires both `status = 'claimed'` and the current
+`lease_owner` token: a stale owner cannot close its replacement's claim.
+
+A NULL retry policy preserves the legacy 1-second backoff, but failure on attempt 5 now
+dead-letters the work. Explicit retry policies keep their configured limits.
+
+At boot, previously claimed, unmarked producer-owned `agent.turn` work is settled as
+cancelled with reason `agent_turn_orphaned_claim`, then acknowledged rather than replayed
+with an unknown outcome. A still-live lease blocks settlement until the recovery recheck
+observes its expiry. Unclaimed work, consumer-dispatched turns and turns parked for a live
+peer are not settled.
+See [Restart recovery](/next/run/gateway/restart-recovery).
 
 ## Timestamp conventions
 
