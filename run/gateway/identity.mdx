@@ -58,7 +58,9 @@ wednesdayai identity link Alice --qr
 wednesdayai qr --client openclaw-user-client --identity Alice
 ```
 
-The command prints the setup code / QR for the web client. When the browser redeems it on first
+The command prints the setup code / QR for the web client. When the gateway serves the web client,
+the QR is a sign-in link: scan it with the camera of the device to sign in, and the page opens and
+pairs itself (see [qr](/reference/commands/qr#notes)). When the browser redeems it on first
 connect, its device credential is paired and linked to `Alice` in one step; no `devices link`
 follow-up is needed. With `--qr` you can also pass `--setup-code-only`, `--no-ascii` and `--json`
 to `identity link`.
@@ -188,7 +190,7 @@ and `device.identity.unlink` RPCs (both need `operator.admin`). See [devices](/r
 
 Linking a device to a person also limits what that device sees. A connection without
 `operator.admin` whose device is linked to a person receives chat and agent events, node pushes
-(for example on WednesdayAI Glass), `chat.history`, `chat.send` and `sessions.list` only for:
+(for example on WednesdayAI Experience), `chat.history`, `chat.send` and `sessions.list` only for:
 
 - conversations that person owns: a direct conversation belongs to the person who started it, or
   to the first linked person who chats in it, and never changes hands after that; and
@@ -273,8 +275,8 @@ child, a psychologist and a patient, a lawyer and a client. Turn the feature on 
 `care.enabled: true`, then link people who already exist as identities:
 
 ```bash
-wednesdayai care link mum maya --label Mum --member-label daughter
-wednesdayai care link dad maya --label Dad --member-label daughter
+wednesdayai care link mum maya --label Mum --member-label daughter --child
+wednesdayai care link dad maya --label Dad --member-label daughter --child
 wednesdayai care name mum Priya
 wednesdayai care label <id> --member-label "eldest daughter"
 wednesdayai care safe-contacts maya gran
@@ -292,12 +294,81 @@ alerts go into a prompt.
 
 Links are many-to-many, and only an admin creates or ends them. Each person sees only the links
 they are part of, from any of their devices. A safe contact is someone who will receive the
-member's alerts that involve one of their supervisors, so a safe contact can never also be a
-supervisor of that member.
+member's alerts that involve one of their supervisors, so naming one of the member's supervisors
+is refused by default.
+
+A supervisor can choose the safe contact too, in the **Care** app of the web client: someone who is
+already a safe contact in the same family, or only themselves after a tick. They never see anyone
+else on the server, so you add the first safe contact, or anyone new, with this command or the
+Control UI. The member, their other supervisors and the people added or removed are told about every
+change.
+
+In a family with one parent there may be nobody else to tell. To send that parent every alert,
+including one about themselves, allow it for that member:
+
+```bash
+wednesdayai care safe-contacts maya mum --allow-supervisors
+```
+
+<Warning>
+  If Maya says Mum is hurting her, Mum is the person who gets that alert. Name another trusted
+  adult instead when there is one.
+</Warning>
+
+The member's agent then says who really sees the alert ("Mum"), not "a safe adult". The command
+replaces the whole list, so repeat `--allow-supervisors` each time the list includes a supervisor.
+While Maya has a safe contact, care admins are not told about these alerts. Ending Mum's care link
+also removes her as the safe contact.
 
 A link gives the supervisor no extra access: they cannot read the member's conversations or use
-the member's agents. Links are stored in the session database (SQLite or Postgres), so they need
+the member's agents, apart from chats held on their own device while it was
+[handed over](#handing-a-device-to-a-child). Links are stored in the session database (SQLite or Postgres), so they need
 SQL session storage.
+
+### Handing a device to a child
+
+A young child may have no email, account or device. A supervisor can hand their own browser to them
+instead: the page becomes the child's, on the child's default agent and nothing else, until the
+supervisor enters their 4-digit PIN. In the web client it is under the supervisor's name
+([steps](/use/web-client#hand-your-device-to-a-child)). It is on for a link made with
+`--child`, or by choosing **A child in the family** in the Control UI, and off for any other link, such as
+a client's. Change it on the Control UI's [Care page](/run/web/control-ui-v2) or here:
+
+```bash
+wednesdayai care handover <id> --allow
+wednesdayai care handover <id> --deny
+wednesdayai care handover-release mum
+```
+
+To let parents add their own children in the web client, set `care.addChildren: true` (default
+`false`; it is also in the Control UI's settings). A parent types a first name, and the gateway
+creates a person such as `Leo-3f9a1c`, linked to the parent with hand-over allowed. The child gets
+the agents of the `"*"` entry in `session.agentAccess`, so check that entry first. Anyone signed in
+can add up to 10 children, except someone who is looked after themselves. Each parent who adds the
+same child makes a separate person: link a second parent with `wednesdayai care link` instead.
+
+- The gateway holds the lock, not the page. A handed-over browser acts as the child on one chat, and
+  the gateway refuses everything else, so reloading, opening another tab or signing in again on that
+  browser doesn't get around it.
+- The child opens the default agent in their [`agentAccess`](#limiting-a-person-to-some-agents) entry, with
+  its picture screen when `pictureVoice` is on. Someone with no agent can't be handed a device.
+- The supervisor picks the PIN the first time and can change it from any device that is still theirs.
+  Five wrong PINs in a row block more tries for five minutes.
+- `--deny`, or ending the link, doesn't open the supervisor's account to whoever is holding the
+  device. It leaves only the PIN screen.
+- `handover-release` is for someone who forgot their PIN and has no other signed-in device. It gives
+  every handed-over device back at once and clears the PIN. Check who is holding the device first.
+- Each hand-over starts with an empty chat unless the supervisor shows earlier chats for that child.
+  Then chats held on the borrowed device stay there, and the supervisor can read them. The child's
+  chats on their own device never appear, and the agent keeps its memory of the child either way.
+- Care alerts work as usual and are about the child. They go to the supervisor's other devices,
+  never to the one the child is holding.
+
+<Note>
+  This locks WednesdayAI, not the device. Use the tablet's own app lock (Guided Access on iPad, app
+  pinning on Android) to keep a child in the browser. Clearing the browser's data signs it out. An
+  admin's Control UI open in the same browser is a separate sign-in and is not locked.
+</Note>
 
 ### Care alerts
 
@@ -309,16 +380,47 @@ agent then gets a `care_alert` tool, only in turns the member starts themselves 
 ```json5
 {
   care: { enabled: true, adminRecipients: ["david"], alerts: { redRenotifyMinutes: 30 } },
-  agents: { list: [{ id: "pebble", tools: { careAlert: true } }] },
+  agents: { list: [{ id: "pebble", tools: { careAlert: true, careAlertWording: "set" } }] },
 }
 ```
+
+By default the agent writes the note that people read, and it can repeat private things the member
+said. For an agent that children use, set `tools.careAlertWording: "set"`: the agent only picks the
+type of concern and how urgent it is, and people read WednesdayAI's standard wording for it (what
+the worry is, how urgent, what to do first). The agent's own words aren't stored with the alert.
+The wording is in English. It also applies to alerts a plugin raises for that agent.
 
 Who is told is decided when the alert is raised:
 
 - Normally, every supervisor linked to the member.
-- If the member says a supervisor is the problem, no supervisor at all: the member's safe
-  contacts, or, without one, the care admins who do not supervise the member.
+- If the member says a parent, a parent's partner, a carer or someone they live with is the cause,
+  the member's safe contacts and no other supervisor, or, without one, the care admins who do not
+  supervise the member.
+- If the cause is a relative (a grandparent, aunt, uncle, cousin, brother or sister) or a
+  babysitter, the supervisors and the safe contacts, except the person named.
 - If nobody fits, the care admins, and the alert is marked not delivered.
+
+The agent says who did it and what the member calls them; WednesdayAI picks who is told. It knows an
+adult by the role on their care link ("Nan"), by the same words as that role, or by their first name.
+Every grandparent counts as the same person here. Give every care link the word the member uses:
+with only a name, "Joan Smith", an alert about Nan can go to Nan, and it doesn't know that Bob is
+Robert. A safe contact without a care link has no role, so choose one whose display name the member
+would use. The person named never sees that alert. They are also left out of the
+member's next alerts that don't say who did it, until the abuse alerts that left them out are
+resolved. An alert for another danger, such as self-harm, still goes to them when there is nobody else
+to tell.
+
+When an agent reports abuse without saying who did it, the alert goes out at once as if a supervisor
+did, and the agent is asked. If the member did say, and it was someone else, a second alert goes to
+the supervisors.
+
+An alert that reached nobody waits. When you later name another adult as the member's safe
+contact, the waiting alerts that involve a supervisor are sent to that adult. They are never sent
+to anyone who has supervised the member, even with `--allow-supervisors`.
+
+The Control UI's [Care page](/run/web/control-ui-v2#configure) does all of this without the command
+line: it warns when nobody would be told, lets you choose the safe contact, and lists alerts that
+reached nobody. If an alert may be about you, the page only says that one is hidden.
 
 Recipients get a discreet phone notification, "Care · New alert" (red) or "Care · New note"
 (amber), with no name or details. They read the note in the **Care** app of the web client (and
@@ -326,7 +428,40 @@ an up-to-date phone app, where tapping the notification opens that alert) and ac
 red alert nobody acknowledges is pushed again every 30 minutes (`care.alerts.redRenotifyMinutes`).
 The member's agent can tell them who will see a note ("Mum and Dad", or "a safe adult") and
 whether it has been seen; the member can check the same in **Who can see what** in their
-settings. Topic reports build on these links in a later release (#3097).
+settings.
+
+#### When nobody picks an alert up
+
+If you run WednesdayAI for other families or clients, your own team can handle the alerts no adult
+picks up. On the Control UI's Care page, choose **Set up team alerts** and say who is on duty, with
+a backup and a lead if you have them. Until then this is off.
+
+Two kinds of alert then go to the team's queue: those that reached nobody, and urgent ones that
+nobody who was told has acknowledged after 30 minutes (`care.triage.notOpenedMinutes`). Everything
+else stays with the family.
+
+- The person on duty gets a phone notification that doesn't say who or what it is about. If nobody
+  takes an urgent alert within 15 minutes (`care.triage.urgentMinutes`), the backup is told, then
+  the lead, then everyone, until someone takes it. Other alerts are only notified between 8 am and
+  8 pm, and move to the next person the next morning. Someone whose phone can't be reached is passed over at once.
+- Whoever takes the alert sees what it says, who must not be contacted, any other safe adult, and
+  the child protection numbers you list in `care.triage.childProtection`. They never see chats.
+- If whoever took it hasn't written anything down 15 minutes later (the next morning for alerts that
+  aren't urgent), they are reminded, and then the
+  others are told one by one.
+- They write down who they contacted and what was said, then close it. Another person reviews every
+  urgent alert afterwards.
+- An alert that may be about someone on the team is never sent or shown to them, only counted. The
+  page says when nobody on duty can take one, so put at least two people on duty who don't look
+  after the same person.
+- When you change who is on duty, the new person is told about what is already waiting.
+
+Each person on the team needs a browser with admin access that is
+[linked to them](/run/web/control-ui-v2#configure) under **Nodes & devices**.
+
+Notifications need the WednesdayAI phone app with push set up, and they don't ring like a phone
+call. Before you rely on this, raise a practice alert and check that each person's phone gets it.
+Check every number you list, and get legal advice on what you must report where you operate.
 
 Plugins use the same path (SDK 2.74, plugin contract 2.18):
 
@@ -339,10 +474,49 @@ const { ref, delivered, seenBy } = await api.care.raiseAlert({
   note: "Maya has said three times this week that she is not sleeping.",
 });
 const { alerts } = await api.care.alertState("maya", "pebble"); // open + resolved in 7 days
+const names = await api.care.supervisorNames("maya"); // ["Mum (Priya)"], SDK 2.115
 ```
 
 The host stamps the alert's source with the plugin's id. `raiseAlert` rejects when care is off,
 the member is not a person, or the severity, category or note (1 to 1,000 characters) is invalid.
+When the agent uses the standard wording, or the plugin passes `standardWording: true`, the plugin's
+note is not stored or shown.
+
+The bundled [Care Check](https://docs.wednesdayai.dev/run/care-check) plugin uses this to send an alert the agent forgot.
+
+### Daily topics
+
+Supervisors can also see a few words for what the member talked about each day ("Maths
+homework", "Minecraft"), in the Care app under the member's **Topics**. Topics are never
+messages, quotes or names, and are kept for 90 days. The member sees the same list.
+
+The model is told to leave out the member's gender and sexuality, and the gateway drops topics with
+common English words for them (such as "Coming out"), because they could out the member to their
+family. The word list isn't complete, and in other languages only the model's instructions apply.
+"Sex ed" and "Puberty" can still appear.
+
+Topics are made overnight by the [Dream Cycle](/build/plugins/dream-cycle#care-topics) plugin's
+`care-topics` pass, from what the member said to the agent that day in core's context store. Turn on
+the Dream Cycle plugin (`dreams.enabled`) for topics to appear. Words from a chat that raised an
+alert about a supervisor are never used, and such an alert empties the member's topics with that
+agent for the past week.
+
+A plugin that makes topics reads its work and input from core and stores a day's topics (SDK 2.90,
+plugin contract 2.22):
+
+```ts
+const pending = await api.care.topicsPending("pebble"); // [{ member, day }], oldest first
+const { text } = await api.care.topicsDayInput({ member: "maya", agentId: "pebble", day });
+const { stored } = await api.care.putTopics({
+  member: "maya",
+  agentId: "pebble",
+  day: "2026-12-20", // the member's calendar day
+  topics: ["Maths homework", "Minecraft", "Friendship worries"],
+});
+```
+
+The gateway keeps at most 8 topics of 1 to 3 words and drops any with quotes or a person's name,
+display name or link label in them; `stored` is what it kept. Storing a day again replaces it.
 
 ## Gateway RPCs
 

@@ -10,7 +10,7 @@ title: "Inbox API"
 
 The inbox plugin exposes a versioned, consumer-grade client API over the gateway WebSocket:
 `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.action`, `inbox.v1.capabilities`,
-`inbox.v1.folders`, and the drafting methods (`inbox.v1.draft`, `inbox.v1.draftState`,
+`inbox.v1.folders`, `inbox.v1.attachment`, and the drafting methods (`inbox.v1.draft`, `inbox.v1.draftState`,
 `inbox.v1.assignAgent`, `inbox.v1.discardDraft`), plus the operator-only
 `inbox.v1.prefilterStatus`. The
 methods are registered by the inbox plugin (`extensions/inbox`) via
@@ -24,8 +24,8 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
 
 ## Scopes and ownership
 
-- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, `inbox.v1.folders` and
-  `inbox.v1.draftState` require `operator.sessions.read` (narrow) or operator scopes;
+- `inbox.v1.list`, `inbox.v1.thread`, `inbox.v1.capabilities`, `inbox.v1.folders`,
+  `inbox.v1.attachment` and `inbox.v1.draftState` require `operator.sessions.read` (narrow) or operator scopes;
   `inbox.v1.action`, `inbox.v1.draft`, `inbox.v1.assignAgent` and `inbox.v1.discardDraft`
   require `operator.sessions.write` or operator scopes. `inbox.v1.prefilterStatus` requires
   `operator.read` and is never admitted to narrow callers. Unclassified methods fail closed
@@ -64,6 +64,19 @@ methods are registered by the inbox plugin (`extensions/inbox`) via
   }
   ```
 
+  `actions: ["*"]` allows every mailbox-changing action, including any added in a later
+  release. An agent's `reply` still waits for operator approval either way.
+
+- Category labels: while `label` is granted, every sorted inbound Gmail and Outlook message
+  gets its Inbox category written to the mailbox, as a Gmail label or an Outlook category of
+  the same name (for example "Invoices & Receipts"). A missing Gmail label is created. A
+  correction (`recategorize`) removes the old label and adds the new one. `Unclear` items and
+  items with an unreviewed policy flag are not labelled, and nothing is archived or moved.
+  A background pass writes up to 25 messages a minute, newest first. A failed write is
+  retried after 5 minutes, doubling up to a day. A message that no longer exists in
+  the mailbox is marked deleted in the Inbox instead of being retried. Other sources are not
+  labelled.
+
 ## Methods
 
 ### `inbox.v1.list`
@@ -72,21 +85,23 @@ Lists inbox items, newest first, filtered and paginated.
 
 Params:
 
-| Param             | Type              | Notes                                                                                                                                                                          |
-| ----------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source`          | string, optional  | e.g. `"gmail"`, `"slack"`                                                                                                                                                      |
-| `accountId`       | string, optional  | omitted = all owned accounts for the source                                                                                                                                    |
-| `threadKey`       | string, optional  | scope the list to one thread                                                                                                                                                   |
-| `unreadOnly`      | boolean, optional | inbound items not yet agent-read                                                                                                                                               |
-| `category`        | string, optional  | rule category filter                                                                                                                                                           |
-| `policyFlag`      | string, optional  | `financial`, `legal`, `safety`, `low-confidence`                                                                                                                               |
-| `reviewQueueOnly` | boolean, optional | items where `category='Unclear'` or `policyFlag` is set                                                                                                                        |
-| `needsYouOnly`    | boolean, optional | items whose thread awaits the owner's reply (`replyState` `to_reply`), items with a `needsReason` whose thread is not `awaiting_reply`, `category='Unclear'` or a `policyFlag` |
-| `query`           | string, optional  | search subject, sender and body (at most 200 characters, trimmed); combines with every other filter                                                                            |
-| `includeArchived` | boolean, optional | also return archived items (default: excluded)                                                                                                                                 |
-| `includeDeleted`  | boolean, optional | also return source-deleted (tombstoned) items (default: excluded)                                                                                                              |
-| `limit`           | number, optional  | page size                                                                                                                                                                      |
-| `before`          | string, optional  | opaque composite cursor `"<ts>:<id>"` from a previous page                                                                                                                     |
+| Param             | Type              | Notes                                                                                                                                                                                     |
+| ----------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`          | string, optional  | e.g. `"gmail"`, `"slack"`                                                                                                                                                                 |
+| `accountId`       | string, optional  | omitted = all owned accounts for the source                                                                                                                                               |
+| `threadKey`       | string, optional  | scope the list to one thread                                                                                                                                                              |
+| `unreadOnly`      | boolean, optional | inbound items not yet agent-read                                                                                                                                                          |
+| `category`        | string, optional  | rule category filter                                                                                                                                                                      |
+| `policyFlag`      | string, optional  | `financial`, `legal`, `safety`, `low-confidence`                                                                                                                                          |
+| `reviewQueueOnly` | boolean, optional | items where `category='Unclear'` or `policyFlag` is set                                                                                                                                   |
+| `needsYouOnly`    | boolean, optional | items whose thread awaits the owner's reply (`replyState` `to_reply`), items with a `needsReason` whose thread is not `awaiting_reply`, `category='Unclear'` or a `policyFlag`            |
+| `query`           | string, optional  | search subject, sender and body (at most 200 characters, trimmed); combines with every other filter                                                                                       |
+| `includeArchived` | boolean, optional | also return archived items (default: excluded)                                                                                                                                            |
+| `includeDeleted`  | boolean, optional | also return source-deleted (tombstoned) items (default: excluded)                                                                                                                         |
+| `folderKind`      | string, optional  | only `junk`, only `drafts` or only `deleted` mail (Microsoft 365); without it all three are left out; `deleted` with `includeDeleted` also lists mail that is gone from its mailbox       |
+| `everyFolder`     | boolean, optional | archived, junk, drafts and deleted mail too, as the web client's search does; chat messages that were taken back stay out; leave out `includeArchived`, `includeDeleted` and `folderKind` |
+| `limit`           | number, optional  | page size                                                                                                                                                                                 |
+| `before`          | string, optional  | opaque composite cursor `"<ts>:<id>"` from a previous page                                                                                                                                |
 
 Result: `{ items, nextBefore?, unreadTotal? }` — `items` is an array of serialized items,
 each including `availableActions` and, when the item has a thread row, `replyState` (the
@@ -111,7 +126,8 @@ Params: `source` (required), `threadKey` (required), `accountId` (optional).
 
 Result: `{ thread, items, itemsTruncated? }` — `thread` is the thread row (title,
 participant, reply state, last-seen markers); `items` is the complete ordered item list
-with `availableActions`. There is no thread-level cursor; completeness is exact up to the
+with `availableActions`. Junk and drafts are left out; mail in the trash and mail that is gone
+from its mailbox are included, with `folder` or `deleted` set. There is no thread-level cursor; completeness is exact up to the
 server's hard cap of 1000 items, past which the response is cut and `itemsTruncated` is
 `true`.
 
@@ -146,8 +162,8 @@ Action semantics:
   conversation's open draft `sent`.
 - `convert-to-task` returns `{ ok: false, reason: "unsupported until the task bridge lands" }`.
 - `delete` moves the message to the source's trash (MS365 Deleted Items, Gmail Trash), where
-  the mailbox can still restore it; it is never a permanent delete. The item is tombstoned
-  at once, so it leaves every list. Requires the `delete` grant.
+  the mailbox can still restore it; it is never a permanent delete. The item is archived
+  at once, so it leaves the inbox views. Requires the `delete` grant.
 - `move` files the message in `folderId` (an MS365 mail folder, or a Gmail label, which also
   takes it out of the inbox) and marks the item archived, so it leaves the inbox views.
   Requires the `move` grant.
@@ -203,6 +219,27 @@ Result: `{ folders: Array<{ id, name }> }`, sorted by name. MS365 returns every 
 nested ones included; Gmail returns the account's user labels (system labels such as INBOX
 and SENT are left out). A source without folders (chat sources) returns an empty list. A
 source failure returns `UNAVAILABLE`.
+
+### `inbox.v1.attachment`
+
+Gives a short-lived address for one attachment.
+
+Params: `id` (item id, required), `index` (the attachment's `index` on the item, required). A
+narrow caller must own the account.
+
+Result: `{ ok: true, path, expiresAt }`. `path` is on the gateway (`/v2/media/t/<ticket>`), needs no
+token and works for an hour; add `?download=1` to save the file under its name. The gateway serves
+the copy it kept, or fetches the file from the mailbox when it has none yet. Otherwise
+`{ ok: false, reason }`:
+
+- `unsupported`: the attachment is a link to a cloud file, which only the mailbox can open.
+- `gone`: the message left its mailbox before a copy was kept.
+- `not-found`: no such item or attachment.
+
+A mailbox that cannot be reached returns `UNAVAILABLE`.
+
+Items from a source that can fetch files (Microsoft 365) carry
+`attachments: Array<{ index, name, mime, size }>` when they have any; the key is absent otherwise.
 
 ### Reply drafting
 
@@ -294,6 +331,7 @@ classification taxonomy), `ts` (ms epoch), `sourceReadState`, `category`, `polic
 `skipped-history` or `done`), `classifiedAt` (ms epoch of the verdict, or `null` when not
 yet classified or classified before the field existed), `classifyModel`
 (`"<provider>/<model>"` of a model verdict, or `null`),
+`folder` (`junk`, `drafts`, `deleted` for mail still in the trash, or `null`; Microsoft 365 only),
 `deleted` (boolean — the source deleted this item; the row is retained as a tombstone,
 never erased), `deletedAt` (first tombstone timestamp, ms epoch, or `null`), `archived`
 (boolean — this item is archived; archived items are excluded from `unreadTotal` and
@@ -327,8 +365,8 @@ and a later re-ingest of the same message brings its HTML part, the HTML renderi
 supersedes the plain-text one. An HTML rendering is final. Each raw variant is stored once:
 a later ingest can add a missing HTML or plain-text variant but never changes a stored one.
 
-Wire-schema note: `includeArchived` / `includeDeleted` and the `deleted` / `deletedAt` /
-`archived` item fields are additive on the wire but not yet declared in the strict
+Wire-schema note: `includeArchived` / `includeDeleted` / `folderKind` / `everyFolder` and the `attachments` / `folder` /
+`deleted` / `deletedAt` / `archived` item fields are additive on the wire but not yet declared in the strict
 protocol schema — any declared registry change forces a protocol major, so declaration
 waits for the next one. Tolerant readers must accept the fields' presence; validators pinned to the generated
 schema cannot send the new params until then.
@@ -350,12 +388,17 @@ Item state machine:
 
 Visibility:
 
-- Default list views (`inbox.v1.list`, the agent `inbox.list` tool, the CLI), unread
-  counts, and search exclude deleted items.
+- Default list views (`inbox.v1.list`, the agent `inbox.list` tool, the CLI) and unread
+  counts exclude deleted items.
+- The agent `inbox.search` tool finds deleted mail (Gmail and Microsoft 365), returned with
+  its `deleted` / `deletedAt` mark. Deleted means gone from the mailbox: mail that is still in
+  Deleted Items has `folder: "deleted"` (Gmail's Trash: archived, without a mark). Search also finds
+  drafts, and finds junk only with `includeJunk: true`. It leaves out deleted chat messages, and any deleted item
+  when `unreadOnly` is set.
 - `includeDeleted: true` on `inbox.list` / `inbox.v1.list` opts in to tombstoned rows,
-  returned with their `deleted` / `deletedAt` mark.
+  returned with their `deleted` / `deletedAt` mark, and to mail in Deleted Items.
 - The thread view (`inbox.v1.thread`) is the historical view: it always includes deleted
-  rows with their mark.
+  rows with their mark. It leaves out junk and drafts.
 
 Rows are never dropped anywhere in the pipeline. Disabling a source's inbox ingestion never
 removes existing rows.
@@ -454,7 +497,7 @@ them on demand. The summary per account reads
 
 ### `inbox.backfill` tool
 
-The agent surface is a plugin tool — no gateway method and no grant (backfill is
+The agent surface is a plugin tool with no grant (backfill is
 source-read plus store-local write, the same class as the read-side tools). Ops:
 
 | `op`              | Params                                                                                         | Result                                                                                                                       |
@@ -464,8 +507,16 @@ source-read plus store-local write, the same class as the read-side tools). Ops:
 | `cancel`          | `runId` (required)                                                                             | `{ runId, cancelled: true }`; aborts the run between pages                                                                   |
 
 Run status is `running`, `done`, `error`, or `cancelled`; the snapshot carries `mode`.
+An ms365 fetch run carries on by itself after a gateway restart, under a new `runId`, and after
+throttling, a network fault or a new sign-in. While it waits to try again, its status stays
+`running` and `waiting` holds `{ reason, until, error }` with reason `throttled`, `signed-out` or `retry`.
+A start for several ms365 accounts makes one run per account and lists them in `runs`.
+See [Microsoft 365 backfill](/build/reference/inbox-ms365#backfill). Runs of other sources end at an
+error or a restart.
 Per-account progress counters: `pages`, `scanned`, `inserted`, `updated`, `tombstoned`,
-plus `resumed` and `done`; convert runs also report `converted` and `skipped`.
+plus `resumed` and `done`. Where the source can count (ms365), `total` is the number of messages
+the whole walk is expected to pass, and `earlier` is how many an interrupted run of the same walk
+had passed already, so `earlier + scanned` of `total` is the progress. Convert runs also report `converted` and `skipped`.
 Mutual exclusion is per `(source, accountId)` across both modes: different pairs may run
 concurrently, the same pair may not (two runs would race the same rows, and two fetch walkers
 the same checkpoint). Finished runs stay queryable; the last 20 are retained.
@@ -481,8 +532,9 @@ already has a running run.
 Checkpoints ride the existing inbox cursor rows — no new table, no schema change — under
 the scope `backfill:<accountId>` (collision-free with the existing bare account scopes,
 `reconcile:<account>`, and `ms365-delta:<folderId>`). The value is JSON
-`{"v":1,"since":<epoch-ms|null>,"position":<opaque string|null>,"done":<bool>}`;
-`position` is fetcher-opaque and persisted verbatim.
+`{"v":1,"since":<epoch-ms|null>,"position":<opaque string|null>,"done":<bool>,"passed":<messages so far>}`;
+`position` is fetcher-opaque and persisted verbatim. A run that carries on by itself is also saved
+under `backfill-run:<accountId>` (range, start time, last progress) until it ends.
 
 Per-page atomicity mirrors the live scanner contract: inside one per-account ingest lock
 the runner upserts the page item by item, then advances the cursor. A throw skips the

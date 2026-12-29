@@ -74,6 +74,7 @@ Looking for third-party listings? See [Community plugins](/build/plugins/communi
 - Gemini CLI OAuth (provider auth) — bundled as `google-gemini-cli-auth` (disabled by default)
 - Qwen OAuth (provider auth) — bundled as `qwen-portal-auth` (disabled by default)
 - Copilot Proxy (provider auth) — local VS Code Copilot Proxy bridge; distinct from built-in `github-copilot` device login (bundled, disabled by default)
+- [Care Check](https://docs.wednesdayai.dev/run/care-check): sends a care alert the agent forgot to raise; ships in `extensions/care-check` (disabled by default)
 - [Dream Cycle](/build/plugins/dream-cycle) — background consolidation engine over the task pipeline; ships in `extensions/dream-cycle`, install from path (disabled by default)
 - [Learning Core](/build/plugins/learning-core) — skill-proposal pipeline; ships in `extensions/learning-core`, install from path (disabled by default)
 - [MCP Client](/build/plugins/mcp-client) — operator-configured MCP servers (stdio, Streamable HTTP) as policy-checked agent tools with a per-call audit table; bundled as `mcp-client` (disabled by default)
@@ -148,8 +149,9 @@ export default plugin;
   `senderE164`, `messageProvider`, `canonicalIdentity`, and `senderIsOwner`
 - `identitySource` — provenance of the resolved identity: `"sender"` (resolved
   from the live message sender), `"parent-session"` (inherited from the session
-  that spawned this run), or `"job-config"` (attributed by operator-configured
-  cron-job/heartbeat identity); absent when the run has no resolved identity
+  that spawned this run), `"job-config"` (attributed by operator-configured
+  cron-job/heartbeat identity), or `"own-task"` (a run a plugin started on a task that
+  person started); absent when the run has no resolved identity
   (plain system run), and also when a seam supplies `canonicalIdentity` without
   knowing its provenance — provenance is never guessed, so `identitySource`
   implies `canonicalIdentity` but not the reverse
@@ -250,6 +252,12 @@ fields are routing helpers and should not be used for storage keying.
 `message_received` runs before workspace-lane resolution, so `runtimeIdentity.laneId` is absent
 there. Message hooks should treat lane fields as absent on `message_received`.
 
+`message_received` lists the files staged for a message in `event.attachments`, as `{ path, mimeType? }`,
+the message's own files first. The field is absent when there are none. A channel may also include the
+files of the message being replied to (Telegram does), and images sent inline from the web chat are not
+listed, so the list is not a full record of what the sender uploaded. The gateway may delete staged
+media later, so copy a file you want to keep. To read its text, the SDK exports `extractPdfContent` (PDF) and `extractReadableContent` (HTML). `extractPdfContent` reads the PDF in a separate process and throws a short error if it takes too long, needs too much memory, or cannot be read, instead of stalling the gateway.
+
 ## Provider Runtime Hooks
 
 Provider plugins can register model-call hooks with `api.registerProvider(...)`.
@@ -306,6 +314,38 @@ Notes:
 - Uses the media-understanding audio configuration (`tools.media.audio`) and provider fallback order; providers are plugin extensions and must be enabled (`plugins.entries.<vendor>.enabled: true`) or a local CLI (Whisper) must be installed. A config-provided OpenAI-compatible proxy (`models.providers.<id>` with `api: "openai-completions"` or `"openai-responses"`) needs no plugin extension, but voice notes are never auto-detected on it — name a speech-to-text model in `tools.media.audio.models` (see [Config-provided proxy bindings](/use/nodes/media-understanding#config-provided-proxy-bindings-openai-compatible)).
 - Returns `{ text: undefined }` when no transcription output is produced (for example skipped/unsupported input, or no provider/CLI available).
 
+### Media store
+
+`api.runtime.media.store` keeps a plugin's files in the gateway's media store
+([`media.storage`](/run/gateway/configuration-reference#media)), next to the files of chats. The same bytes
+of one owner are stored once.
+
+```ts
+const store = api.runtime.media.store;
+if (store.isOn()) {
+  const { mediaId } = await store.save({
+    ownerId: "david", // a person, or "agent:<id>"
+    source: { path: "/tmp/page.md" }, // or bytes, or an async iterable of bytes
+    originalName: "page.md",
+    mime: "text/markdown",
+    entity: { type: "page", id: "42" }, // what the file belongs to
+  });
+  const file = await store.open(mediaId); // { name, mime, size, read(range?) } or null
+  await store.release({ type: "page", id: "42" });
+}
+```
+
+- A plugin sees its own files only. It decides itself which person may see one: the store does not ask.
+- `save` rejects while `media.storage.mode` is not `store`. `open` and `release` work in both modes, so
+  files stay readable after switching back. All three need session storage in SQLite or Postgres.
+- `mediaId` can be passed to `save`: a UUID the plugin makes the same way for the same file. A second
+  save under that id returns the first one.
+- `release` removes what belongs to the entity. The bytes go at a later clean-up, unless something else uses
+  them. The attachments of the inbox plugin are never released.
+- `freeBytes` says how much can still be stored, or null when the storage has no limit.
+- For a browser, pass an opened file to `mintSurfaceMediaTicket`. It returns an address that works for
+  an hour without a sign-in, so check first who asks.
+
 ### Identity helpers
 
 Bundled extensions reach the identity core through `api.runtime.identity` — the same link
@@ -325,7 +365,7 @@ Reads are resolved against the live config on every call:
   instead), and a value another person already holds throws `identity_link_conflict`.
 - `await api.runtime.identity.issueEnrollment({ person, profile, codeChallenge? })` mints a device
   bootstrap for an existing person and returns `{ bootstrapToken, expiresAtMs }`. `profile` is
-  `"user-client"` (the web client) or `"wednesdayai-glass-node"` (WednesdayAI Glass); any other value
+  `"user-client"` (the web client) or `"wednesdayai-glass-node"` (WednesdayAI Experience); any other value
   throws. An unknown person throws `identity_unknown`. `codeChallenge` is an optional RFC 7636 S256
   challenge (43 base64url characters); when set, the device must present the matching verifier as
   `auth.bootstrapCodeVerifier` to redeem the token (see
@@ -333,6 +373,9 @@ Reads are resolved against the live config on every call:
   fragment exactly the way the identity-oidc sign-in flow does: the device redeems it on first
   connect and is paired and linked in one step (see
   [Identities](/run/gateway/identity#proofs-of-control)).
+- `await api.runtime.identity.recordSignIn({ person, name?, email? })` keeps what an identity provider
+  said about a person: a name to suggest when they first join, and an email shown as confirmed. Pass an
+  email only if the provider checked it. An unknown person throws `identity_unknown`.
 - `await api.runtime.identity.issueUserClientEnrollment({ person })` is deprecated and will be
   removed after one release; it is `issueEnrollment({ person, profile: "user-client" })`.
 
@@ -396,6 +439,39 @@ shows only on devices with previews on, and the others keep the title "Wednesday
   | `not_started`       | The Gateway did not start the turn.                               |
 
   The Inbox plugin uses it to ask an assistant for a draft reply.
+
+- `api.runtime.sessions.runOwnTask({ agentId, person?, prompt, tools, timeoutMs, signal?, onSession?, onToolCallEnd? })`
+  runs `agentId` once on a task that `person` started, and resolves to
+  `{ ok: true, runId, sessionKey, text }` with the agent's final text. `person` is a
+  `session.identityLinks` key, and the run's `identitySource` is `"own-task"`. Leave `person` out
+  for a sealed run: the model gets only `prompt`, with no person, memory or workspace files, and
+  `tools` may name only `web_search` and `web_fetch`.
+  - `tools` lists the exact tool names the model gets. If one is missing the run fails before the
+    model is called. Groups and wildcards are refused.
+  - `onSession` gives the session key and run id before the run starts, so your tool factory can
+    return its tools for that session only. `onToolCallEnd` gives each finished tool call with its
+    arguments and result.
+  - The run itself isn't stored, no plugin hooks run, and diagnostics leave out its content. A listed
+    tool still does what it does, so `write` leaves a file. One run at a time for the whole Gateway.
+  - Keep web tools and private data in separate runs. Core does not check that for you.
+  - `api.runtime.sessions.canRunOwnTask()` resolves to whether the Gateway takes these runs now. It is
+    `false` while the Gateway starts and before a restart. Ask before you claim work elsewhere.
+
+  It needs the `ownTaskRuns` grant (see [Configuration reference](/run/gateway/configuration-reference)).
+  On `{ ok: false, reason }`:
+
+  | `reason`            | When                                                                    |
+  | ------------------- | ----------------------------------------------------------------------- |
+  | `not_permitted`     | The grant does not cover this person and agent, or this sealed agent.   |
+  | `unavailable`       | No Gateway is serving in this process, or it is shutting down.          |
+  | `unknown_person`    | `person` is not an identityLinks key.                                   |
+  | `unknown_agent`     | The agent does not exist.                                               |
+  | `unsupported_agent` | The agent keeps a workspace per person, which these runs don't support. |
+  | `invalid_input`     | The prompt, the tool list or the time limit is empty or not valid.      |
+  | `busy`              | Another own-task run is active.                                         |
+  | `aborted`           | `signal` stopped it.                                                    |
+  | `timeout`           | It reached `timeoutMs` (at most one hour).                              |
+  | `failed`            | The run ended in an error, or a listed tool is missing.                 |
 
 ### Time and stamp helpers
 
@@ -1880,6 +1956,11 @@ the revision in the same transaction. Two concurrent submits for one revision yi
 union: `ui-action-unknown-surface`, `ui-action-stale`, `ui-action-undeclared`,
 `ui-action-invalid-data`, `ui-action-consumed`.
 
+`api.registerCanvasProvider(provider)` and `api.registerSpaceProvider(provider)` are the matching
+single-owner seams for [canvases kept in Spaces](/build/plugins/ui-surfaces#canvases-kept-in-spaces): who
+stores them, and which Spaces a person has. `api.registerCalendarProvider(provider)` is the seam for
+adding an item to a person's own calendar.
+
 Tool exposure is opt-in per connection: a `show_ui` tool factory reads `ctx.clientCaps` (the
 originating connection's advertised caps) and `ctx.sessionId` from its
 `OpenClawPluginToolContext` and returns `null` when either is missing.
@@ -2315,6 +2396,8 @@ api.registerContextOwner({
   ownsSession: () => false,
   summaryScopes: async ({ entries }) => entries.map((entry) => spaceAt(entry.timestampMs)),
   activeScope: async ({ sessionKey }) => currentSpace(sessionKey),
+  // Optional: names and descriptions for the scopes assembly is about to show.
+  describeScopes: async ({ scopes }) => spaceLabels(scopes),
 });
 ```
 
@@ -2332,6 +2415,15 @@ Contract:
 - A scope is any string of 1 to 200 characters (trimmed). A throw, a timeout (2 seconds for
   `summaryScopes`, 0.5 seconds for `activeScope`) or a malformed answer leaves history unscoped
   and warns once per plugin. Turns that a failed `summaryScopes` call covered stay unscoped.
+  When `activeScope` fails or times out, assembly keeps the scope it used last, so one slow
+  answer does not count as a switch.
+- `describeScopes({ agentId, sessionKey, sessionId, scopes })` is optional. It runs once per
+  turn when a scope is active. It returns `{ [scope]: { name, description? } }` for the scopes
+  you want named. The active scope's name and description head the history as
+  `<scope_brief scope="…" name="…">description</scope_brief>`, and other scopes' stubs gain
+  `name="…"`. Names are clipped to 80 characters and descriptions to 300. A throw or a timeout
+  (0.5 seconds) leaves every scope unnamed. Keep the answers stable, because they sit at the
+  start of the cached prompt.
 
 ### Register a context advisor
 

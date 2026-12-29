@@ -227,7 +227,27 @@ DAG instead:
   raw turns are never deleted and stay searchable.
 - A context advisor plugin (`context.advise`) can steer the history (pin, evict, swap in,
   overlay, index); when it fails or is slow, the last validated plan replays.
+- Each turn reads only what the window can show, not the whole chat (a "lean read"). The
+  previous turn's assembly payload proves how far back the read must reach: turns behind the
+  stable cut never render, and turns a summary covers render as that summary, so the read
+  starts at the nearer of the summary roll-up point and the first turn no visible summary
+  covers. When that bound cannot be proven — the first turn of a chat, a missing or malformed
+  previous payload, a scoped run, or a plan that reaches raw spans the lean read omitted —
+  assembly reads the whole current transcript instead (a "full read"); the rendered history
+  is identical either way, and the payload records which mode ran and how much it read. When
+  an advisor pins a raw range or swaps a span back in word for word and those turns sit
+  outside the window, assembly fetches just that span from the transcript that holds it (an
+  earlier chat's span included); a span that cannot be read drops only that one op, never the
+  whole plan.
 - The history is built once per run and stays byte-identical across the run's model calls.
+- On Postgres with `session.storage.cache: "redis"`, the turn's entry reads are served from a
+  Redis hot cache in closed 64-entry chunks. The chunk that can still grow always comes from
+  SQL, so a message appended after a warm turn renders on the next turn, and summaries are
+  never served from cache, so a summary published between turns renders immediately. The SQL
+  read re-checks one anchor row against the cached chunk's hash; a mismatch drops the
+  session's cache keys and reads SQL, and a slow or unreachable Redis costs at most the
+  250 ms cache timeout before the turn falls back to SQL. Whether the entries come from Redis
+  or SQL, the provider request stays byte-identical, so the prompt cache below is unaffected.
 - The start of the history stays put between runs, so the provider's prompt cache can reuse it.
   Older history beyond the fresh tail starts at a saved cut point. While everything after it
   fits, new turns only add to the end. When it no longer fits, the cut moves forward once,
@@ -243,6 +263,8 @@ DAG instead:
   (`agents.defaults.userTimezone`, or the host's). On a chat that uses core assembly, earlier
   transcripts are summarised in the background after each turn, oldest first, so they can roll in
   too. The gateway runs one such backfill at a time and writes at most 32 summaries an hour.
+- Summaries show their dates in that same timezone with the GMT offset, like the stamp on each
+  message: `Thu 2026-12-24 09:10 GMT+10`.
 - On a chat that uses core assembly, older summaries group by the calendar too. Once a day is
   over, its summaries merge into one day summary; once a week is over, its days merge into one
   week summary (Monday to Sunday, cut at month ends); once a month is over, its weeks merge into
@@ -252,7 +274,8 @@ DAG instead:
 - On a chat that uses core assembly, the agent gets two read-only tools to look behind the
   summaries. `history_search` finds text (or a regex) in every original message, tool call, tool
   result and summary of the conversation, earlier chats with the same person included, newest
-  first, with optional `from`/`to` times. `history_describe` opens one hit: a message's full
+  first, with optional `from`/`to` times in your timezone unless they carry an offset (a `to`
+  date includes that whole day). `history_describe` opens one hit: a message's full
   text (capped at 8,000 characters) or a summary with its dates, the summaries inside it and the
   messages it covers. Neither calls a model, and neither can read another conversation. The
   system prompt asks the agent to check the originals before it states specifics from older
@@ -262,11 +285,36 @@ DAG instead:
   (`summaryDag.model`, or the chat's own model when that is unset), with no tools, reads up to
   about 120,000 characters of originals and returns a short JSON answer (at most 2,000 tokens),
   whether it found the answer, and the refs it used. Refs it wasn't given are dropped.
-- The history spans the whole conversation, not one transcript. When a session key's
-  transcript rotates (idle or daily reset, `/new`, `/reset`), the next turn still sees the
-  earlier transcripts' summaries and their not-yet-summarized turns, newest first, within the
-  same budget. A deleted chat starts over, and at most 32 transcripts are read. Older
-  transcripts that have no summaries yet get them from
+- On a chat that uses core assembly, the window also stays lean without losing anything stored:
+  - Thinking is left out of every finished turn (a turn is finished once a later user message
+    exists). The latest exchange keeps its thinking.
+  - A tool result over 16,000 characters that is older than the last two user turns shows as
+    its first 1,500 characters plus a ref. `history_describe` opens the full output a page at a
+    time (`offset`), and `history_ask` can answer questions about it.
+  - The stored messages never change; this is only how the window shows them, and a message
+    changes at most once (when it ages out of the last two turns), so the cached prompt stays
+    stable.
+  - Each run's record also notes what the window kept lean and where the roll-ups stand: how
+    many finished turns had thinking left out and how many tool results were shown as a
+    preview, when and why history last rolled up and whether this run did the rolling (with
+    how many summaries replaced how many messages, and the days, weeks or months those
+    summaries cover), and how many summaries are ready for the next roll-up. A fact that
+    does not apply yet is simply left out. `/context detail` shows the recorded counts as
+    `Kept lean: thinking left out of 47 finished turns · 3 tool results shown as preview + ref`
+    (with that run's numbers). Older records without these counts have no “Kept lean” line;
+    recent turns sent in full are reported separately. Last and next roll-up lines use the
+    recorded dates, reasons and ready-summary counts, including known zeros. These details
+    never include message text.
+- The history spans the whole conversation, not one transcript, and there is no cap on how
+  many transcripts it reaches. When a session key's transcript rotates (idle or daily
+  reset, `/new`, `/reset`), the next turn still sees the earlier transcripts' summaries and
+  their not-yet-summarized turns, newest first, within the same budget. Raw turns are read
+  only from the newest 32 transcripts; an older transcript joins once its summaries cover
+  it whole, and an older transcript that has no summaries yet is held back until the
+  background backfill summarises it (the run record notes how many are held back). A
+  deleted chat starts over: nothing from before the deletion is assembled or found. The
+  `history_search`, `history_describe` and `history_ask` tools reach the whole chain up to
+  a deleted chat. Older transcripts that have no summaries yet get them from
   [`sessions summary-backfill`](/reference/commands/sessions#summary-dag-backfill).
 
 ### Scoped history (Spaces)
@@ -276,10 +324,20 @@ context owner for the `summary-scope` stage with two functions: `summaryScopes` 
 turns a new summary covers, and `activeScope` names the scope the person is in now. A summary
 never mixes scopes. When a scope is active, its summaries fill the budget first, every other
 scope gets one line (`<summary_stub scope="…">` with what last happened there and its first
-open question), and unscoped history fills what is left. This stage does not depend on
+open question), and unscoped history fills what is left. A plugin can also name its scopes
+(`describeScopes`). The active scope's name and description then head the history as a
+`<scope_brief>` line, and each stub carries its scope's name. This stage does not depend on
 `ownsSession`, so a plugin can scope sessions it does not own. Without such a plugin, or when
 it fails or is too slow (`activeScope` gets half a second), history is unscoped and renders as
 above.
+
+With live context assembly on, each Space works like a working set. The roll-up and the stable
+history start apply inside a Space just as they do without one, and the active Space's
+summaries are never cut to make room. When you switch Space, the recent messages you had in the
+old Space roll into its summaries (shown as `rollup.reason: "switch"` in the assembly), the new
+Space's summaries load first and the old Space shows as one stub line. The start of the history
+changes once at the switch and then holds again while you stay in that Space. The newest
+messages always render in full, whichever Space they belong to.
 
 Core takes a turn only when no plugin claims the session's `compaction` or
 `message-render` stage. Owners are asked with `contextAssembly: "core"`, so a plugin ready
@@ -295,6 +353,13 @@ budget, or it takes over 2 seconds) the turn uses the transcript as before. On t
 plugin can still shape the transcript; an assembly that misses the deadline never saves
 its plan for later turns. `/context detail` shows `History assembly: core (…)` or
 `History assembly: legacy (<reason>)` for runs where core assembly was requested.
+
+### Lookups through subagents
+
+When answering needs many tool calls or long tool output, the agent can spawn a subagent with a
+precise question and `maxAnswerTokens` ([sub-agents](/use/tools/subagents)), so that only the answer
+enters this chat. The system prompt carries one static line saying so. The bundled
+`wednesdayai-context` skill covers this together with the history tools and Spaces.
 
 ### Idle condensation
 

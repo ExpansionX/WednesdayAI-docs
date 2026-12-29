@@ -33,8 +33,9 @@ limits on every call; handlers only parse params. Nothing is ever deleted.
   in the narrow-session read or write lists. Unclassified methods fail closed to
   `operator.admin`.
 - Visibility follows the caller: an operator sees everything, a person only their owned or
-  assigned tasks, an agent without a person only the unowned tasks assigned to it. A todo
-  outside the visible set answers `not-found`, identical to a missing id.
+  assigned tasks, an agent without a person only the unowned tasks assigned to it. An agent helping
+  a person sees that person's tasks plus its unowned ones, except an agent with workspace lanes,
+  which never shows unowned tasks to a person. A todo outside the visible set answers `not-found`, identical to a missing id.
 - `todos.chat.*` methods require a linked identity on the device. Without one they fail
   closed with `INVALID_REQUEST` (`"<method> requires a linked identity"`) before any
   provider call.
@@ -163,7 +164,9 @@ missing or inaccessible project fails with `not-found`; updates that do not touc
 
 ### `todos.v1.note`
 
-Params: `id` (required), `text` (required, 1-10,000 characters). Notes are append-only.
+Params: `id` (required), `text` (required, 1-10,000 characters). Notes are append-only. The
+`todos` agent tool caps a note and a description at 2,000 characters; longer agent writes are
+refused with `invalid-input` and a `detail` asking for facts, decisions and next steps only.
 
 Result: `{ note }` — `{ id, todoId, author, text, createdAt }`.
 
@@ -179,16 +182,24 @@ Called through `plugins.chatUi.request` with `pluginId: "todos"`, `method:
 "todos.chat.<op>"`. The actor is the signed-in device's person; no `ownerPerson` filter
 exists and create always records that person as owner.
 
-| Method                | Params                                              | Result                                          |
-| --------------------- | --------------------------------------------------- | ----------------------------------------------- |
-| `todos.chat.status`   | `{}`                                                | `{ enabled, providerPluginId?, capabilities? }` |
-| `todos.chat.list`     | same filters as `todos.v1.list` minus `ownerPerson` | `{ items, nextCursor? }`                        |
-| `todos.chat.needsYou` | `limit?`                                            | `{ items }`                                     |
-| `todos.chat.get`      | `id`, `notes?`                                      | `{ todo, notes? }`                              |
-| `todos.chat.create`   | `todos.v1.create` fields minus `ownerPerson`        | `{ todo, created }`                             |
-| `todos.chat.update`   | `todos.v1.update` fields plus `assignToSelf`        | `{ todo }`                                      |
-| `todos.chat.note`     | `id`, `text`                                        | `{ note }`                                      |
-| `todos.chat.projects` | `{}` — projects owned by the caller                 | `{ projects }`                                  |
+| Method                | Params                                                                | Result                                          |
+| --------------------- | --------------------------------------------------------------------- | ----------------------------------------------- |
+| `todos.chat.status`   | `{}`                                                                  | `{ enabled, providerPluginId?, capabilities? }` |
+| `todos.chat.list`     | same filters as `todos.v1.list` minus `ownerPerson`, plus `personal?` | `{ items, nextCursor? }`                        |
+| `todos.chat.needsYou` | `limit?`                                                              | `{ items }`                                     |
+| `todos.chat.get`      | `id`, `notes?`                                                        | `{ todo, notes? }`                              |
+| `todos.chat.create`   | `todos.v1.create` fields minus `ownerPerson`, plus `personal?`        | `{ todo, created }`                             |
+| `todos.chat.update`   | `todos.v1.update` fields plus `assignToSelf`                          | `{ todo }`                                      |
+| `todos.chat.note`     | `id`, `text`                                                          | `{ note }`                                      |
+| `todos.chat.projects` | `{}` — projects owned by the caller                                   | `{ projects }`                                  |
+
+`personal` is a boolean. On `list`, `true` returns only the caller's private tasks and `false`
+leaves them out. On `create`, `true` with no `projectId` puts the task in the caller's default
+personal project (the one the provider marks `isDefault: true`). Without one it answers
+`invalid-input` and names the personal projects to choose from. Private tasks and projects carry
+`personal: true`. `todos.v1.*` never returns them and refuses the param. A project, on both
+surfaces, can carry `companyName`: the client it is for, or `null` when it is the organisation's
+own.
 
 `assignToSelf: true` assigns the task to the caller without the panel ever sending a
 person id. It cannot be combined with `assigneePerson`, `assigneeAgent` or
@@ -199,28 +210,38 @@ create projects either.
 
 The agent tool wraps the same service with the agent's actor (agent id, plus the helping
 person when the session has one). Params are flat; results are `{ ok: true, ... }` or
-`{ ok: false, reason: <error reason> }`.
+`{ ok: false, reason: <error reason> }`. A `no-account` failure also carries a fixed
+`detail` written in core, not by the provider. Provider messages are never shown to the
+agent.
 
-| Param            | Type             | Applies to               | Notes                                                                          |
-| ---------------- | ---------------- | ------------------------ | ------------------------------------------------------------------------------ |
-| `action`         | string, required | all                      | `list`, `get`, `create`, `update`, `complete`, `note`                          |
-| `id`             | string           | get/update/complete/note | todo id                                                                        |
-| `title`          | string           | create                   | 1-500 characters                                                               |
-| `description`    | string           | create, update           | free text                                                                      |
-| `status`         | string enum      | create, update           | one of the seven statuses                                                      |
-| `statuses`       | string[]         | list                     | status filter                                                                  |
-| `priority`       | string enum      | create, update           | `low` … `urgent`                                                               |
-| `dueAt`          | string           | create, update           | date-only or offset datetime                                                   |
-| `clearDueAt`     | boolean          | update                   | clears the due date; cannot be combined with `dueAt`                           |
-| `assigneePerson` | string           | create, update           | person assignee key                                                            |
-| `assigneeAgent`  | string           | create, update           | agent assignee id                                                              |
-| `unassign`       | boolean          | update                   | clears both assignees; cannot be combined with an assignee                     |
-| `projectId`      | string           | create, update           | project id                                                                     |
-| `tags`           | string[]         | create, update           | up to 20 lowercase tags                                                        |
-| `links`          | array            | create, update           | `{kind, ref, label?, url?}`; the `kind` description lists the well-known kinds |
-| `text`           | string           | list, note               | free-text list filter, or the note body                                        |
-| `view`           | string enum      | list                     | `all` (default), `needs-you`, `assigned-to-me`                                 |
-| `limit`          | number           | list                     | default 50, provider-capped                                                    |
+When `complete`, or `update` with a `status`, fails with `invalid-input`, the tool reads the task
+again. If the task isn't in the status the agent asked for, the result also carries the task's
+present `status` and a fixed `detail`. It says that the task is in review or hasn't moved, and what
+may hold it: open subtasks, another task, or a person's check. If the same `update` changed other
+fields, it adds that those may not have been saved or that one may be wrong. A provider may have
+moved the task part of the way before it refused.
+
+| Param            | Type             | Applies to               | Notes                                                                             |
+| ---------------- | ---------------- | ------------------------ | --------------------------------------------------------------------------------- |
+| `action`         | string, required | all                      | `list`, `projects`, `get`, `create`, `update`, `complete`, `note`                 |
+| `id`             | string           | get/update/complete/note | todo id                                                                           |
+| `title`          | string           | create                   | 1-500 characters                                                                  |
+| `description`    | string           | create, update           | free text                                                                         |
+| `status`         | string enum      | create, update           | one of the seven statuses                                                         |
+| `statuses`       | string[]         | list                     | status filter                                                                     |
+| `priority`       | string enum      | create, update           | `low` … `urgent`                                                                  |
+| `dueAt`          | string           | create, update           | date-only or offset datetime                                                      |
+| `clearDueAt`     | boolean          | update                   | clears the due date; cannot be combined with `dueAt`                              |
+| `assigneePerson` | string           | create, update           | person assignee key                                                               |
+| `assigneeAgent`  | string           | create, update           | agent assignee id                                                                 |
+| `unassign`       | boolean          | update                   | clears both assignees; cannot be combined with an assignee                        |
+| `projectId`      | string           | create, update           | project id                                                                        |
+| `personal`       | boolean          | list, create             | `true`: the person's private tasks only, or add it to them; `false`: none of them |
+| `tags`           | string[]         | create, update           | up to 20 lowercase tags                                                           |
+| `links`          | array            | create, update           | `{kind, ref, label?, url?}`; the `kind` description lists the well-known kinds    |
+| `text`           | string           | list, note               | free-text list filter, or the note body                                           |
+| `view`           | string enum      | list                     | `all` (default), `needs-you`, `assigned-to-me`                                    |
+| `limit`          | number           | list                     | default 50, provider-capped                                                       |
 
 Action semantics:
 
@@ -228,6 +249,11 @@ Action semantics:
   tasks assigned to itself. Defaults: status `todo`, priority `medium`, empty tags and
   links.
 - `complete` is `update {status: "done"}`.
+- `projects` → `{ok, projects}`: the open projects the agent may use, each with `id`, `name` and, when
+  known, `company`, `description` and `personal`.
+- `create` for a person who has projects needs a place: `projectId`, or `personal: true`. Without one
+  nothing is saved, and the answer is `{ok: false, reason: "choose-project", detail, projects}`.
+  `projectId: ""` leaves the task without a project. This applies to the agent tool only.
 - `view: "needs-you"` requires a person on the session; without one the tool returns
   `{ok: false, reason: "invalid-input"}` without a provider call.
 - `view: "assigned-to-me"` filters to tasks assigned to the calling agent.
@@ -248,6 +274,7 @@ Results per action: `list` → `{ok, items, nextCursor?}`; `get` → `{ok, todo}
 | `invalid-input`    | `INVALID_REQUEST` | missing or malformed params, a value plus its clear flag, an unknown person in `todos.v1.needsYou`, or an unresolvable owner |
 | `unknown-assignee` | `INVALID_REQUEST` | assignee person does not resolve, or assignee agent id is unknown                                                            |
 | `unsupported`      | `INVALID_REQUEST` | the status is not in the provider capabilities                                                                               |
+| `no-account`       | `INVALID_REQUEST` | the person has no account with the provider (not configured, or no credentials)                                              |
 
 `todos.v1.status` is the only method that reports a disabled provider instead of failing.
 Chat methods without a linked identity fail with plain `INVALID_REQUEST` (no

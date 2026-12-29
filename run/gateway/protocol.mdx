@@ -14,6 +14,7 @@ sources:
   - src/gateway/protocol/schema/agent.ts
   - src/gateway/protocol/schema/sessions.ts
   - src/gateway/protocol/schema/chat-surfaces.ts
+  - src/gateway/protocol/schema/canvas.ts
   - src/gateway/protocol/schema/logs-chat.ts
   - src/gateway/server-methods/agent-nudge.ts
   - src/gateway/session-utils.ts
@@ -120,14 +121,36 @@ param-level feature flags a client must detect before sending (for example
 when it is `"force-classic"`, and `"web.shell.v2.locked"` when it is `"force-v2"`; none is sent
 for `"classic"` or when it is unset. The web client picks its layout from them at every hello.
 
+Every hello also names the service's account type, `gateway.service.accountType`, as one of
+`"service.accountType.personal"` (the default), `"service.accountType.family"` or
+`"service.accountType.practice"`. Clients show it beside the service in My account; it changes
+no permissions.
+
+When `gateway.service.name` is set, `hello-ok.server.serviceName` carries it (1 to 64
+characters). Clients show it in place of the service's address and keep the address on the
+service's own row or page; a hello without it means the service has no name.
+
 It also carries `gateway.webClient.chatControls`: `"web.chat.model.locked"`,
 `"web.chat.thinking.locked"` and `"web.chat.reasoning.locked"` for each lock that is on,
-`"web.chat.toolCalls.<mode>"` for a fixed tool-call display, and `"web.chat.showThinking.on"` or
-`"web.chat.showThinking.off"` for a fixed Show thinking. The web client hides those controls. The
+`"web.chat.toolCalls.<mode>"` for a fixed tool-call display, `"web.chat.showThinking.on"` or
+`"web.chat.showThinking.off"` for a fixed Show thinking, and `"web.chat.scrollButtons.on"` or
+`"web.chat.scrollButtons.off"` for fixed Scroll buttons. The web client hides those controls.
+`"web.chat.showThinking.choice"`, `"web.chat.reasoning.choice"` and `"web.chat.scrollButtons.choice"`
+mean the administrator shows that switch. With no capability for a control, the new layout hides its
+switch too, with thinking and reasoning off and Scroll buttons on. The
 gateway enforces the locks itself: a narrow (web-client user) connection's `sessions.patch` that
 sets `model`, `thinkingLevel` or `reasoningLevel` while it is locked fails with
 `INVALID_REQUEST` (`"<field> is set by your administrator"`), and that user's `/model`, `/think`
-and `/reasoning` directives are ignored.
+and `/reasoning` directives are ignored. While `toolCalls` is `"hide"` or `"status"`, that
+connection's `chat.history` rows carry each tool call's id, name and short `hint` (see
+`chat.activity` below) but no arguments, and each tool
+result's id, name and `isError` but no output (a failed one, including a result that reports
+its own failure, reads `"Failed"`), and its
+`chat.activity` frames carry no `verb` or `detail`. Prompts the system wrote for the agent (such as
+a finished sub-agent's report) read `"System message"`, a reply cannot quote a tool result, and
+`/subagents log` ignores `tools`. While `showThinking` is `false`, `chat.history` carries no
+thinking. Nodes get the same reduced `chat.activity` frames and no `agent` frames for the withheld
+data, whoever they belong to.
 
 ### Protocol admission (role floors)
 
@@ -259,13 +282,13 @@ read or write groups later are refused until they are allowlisted.
   `agent.identity.get`, `sessions.list`, `sessions.describe`, `sessions.compaction.list`,
   `sessions.resolve`, `sessions.subscribe`, `sessions.direct`, `chat.history`,
   `identity.self`, `device.self`, `chat.surfaces.list`,
-  `chat.surfaces.get`, `sessions.runs.list`,
+  `chat.surfaces.get`, `chat.surfaces.media`, `sessions.runs.list`,
   `sessions.runs.get`, `sessions.runs.events`, `tasks.runs.list`, `tasks.runs.get`,
   `tasks.runs.events`, `talk.catalog`, `tts.readAloud.status`. `talk.catalog` joined the list with
   ADR 0086 (cascaded voice admission) so a narrow client can render Dictate/Voice as available or
   disabled; it reports provider/gate state only, never a secret. `tts.readAloud.status` joined with
   ADR 0102 (read aloud): it reports the read-aloud gate and `maxTextLength` for the requested agent,
-  never a secret. `chat.surfaces.list` and `chat.surfaces.get` joined with ADR 0106 (assistant UI
+  never a secret. `chat.surfaces.list`, `chat.surfaces.get` and `chat.surfaces.media` joined with ADR 0106 (assistant UI
   surfaces): they read the session's assistant-composed surfaces for the web client's Canvas
   panel. The `ui-surfaces` plugin seam answers `enabled: false` when the plugin is off, so
   admission is unconditional; the methods report the plugin's state rather than the absence of the
@@ -279,15 +302,19 @@ read or write groups later are refused until they are allowlisted.
   `questions.list` and `questions.get` joined with the question lifecycle (ADR 2657): the web
   client's question cards read the lifecycle; row filtering against `directedTo` is
   handler-guarded. See [Questions](#questions-adr-2657).
-- `operator.sessions.write`: `chat.send`, `chat.surfaces.pin`, `chat.abort`, `sessions.create`, `sessions.steer`,
+  `canvas.spaces.list`, `canvas.list`, `canvas.get` and `canvas.calendars.list` joined with ADR 3599: each answers only for
+  the connection's own person. See [Canvases kept in Spaces](#canvases-kept-in-spaces).
+- `operator.sessions.write`: `chat.send`, `chat.surfaces.pin`, `chat.surfaces.remove`, `chat.abort`, `sessions.create`, `sessions.steer`,
   `sessions.abort`, `sessions.runs.cancel`, `sessions.runs.continue`, `sessions.patch`,
   `sessions.title.prepare`, `talk.session.create`, `talk.session.appendAudio`,
   `talk.session.close`, `talk.session.cancelTurn`, `talk.session.mark`,
   `talk.session.bargeIn`, `talk.session.update`, `identity.link.claim`, `identity.logout`,
-  `identity.devices.remove`, `questions.answer` and `questions.supersede`. `chat.surfaces.pin`
-  joined with ADR 0106 (assistant UI surfaces): it is
-  the one surfaces write, flipping the pinned boolean on a surface the session already owns.
-  Submitting a form or choice is not this method - it is a `chat.send` with a `uiAction` param,
+  `identity.devices.remove`, `questions.answer`, `questions.supersede`, `canvas.item.mark`,
+  `canvas.item.hide`, `canvas.item.calendar`, `canvas.undo`, `canvas.keep`, `canvas.archive` and `canvas.refresh`
+  (ADR 3599, for the connection's own person only). `chat.surfaces.pin`
+  and `chat.surfaces.remove` joined with ADR 0106 (assistant UI surfaces): each flips one display
+  flag on a surface the session already owns.
+  Submitting a form or choice is neither method - it is a `chat.send` with a `uiAction` param,
   and the turn is command-inert (see [Assistant UI surfaces](#assistant-ui-surfaces)).
   `sessions.patch`/`sessions.title.prepare` joined with client-chat-v3 P2
   (ADR 0083): `sessions.patch` is field-guarded (below), and `sessions.title.prepare` needs no
@@ -370,7 +397,9 @@ there is no server-side filter for it, clients filter.
 A narrow connection never receives the admin-only session fields: the `sessions.patch` echo and
 every `sessions.list` / `sessions.describe` row omit `execHost`, `execNode`, `execSecurity`,
 `execAsk`, `sendPolicy`, `spawnedBy`, `spawnDepth`, `elevatedLevel`, `verboseLevel`,
-`responseUsage` and `groupActivation`, and the `chat.history` response omits its `verboseLevel`
+`responseUsage`, `groupActivation` and the per-chat assembly context (`contextAssembly`,
+`contextAssemblyEffective`, `assemblyAvailable`, `followsAgent`, `lastHistoryFacts`, `catchup`,
+`hotCacheRate`), and the `chat.history` response omits its `verboseLevel`
 the same way (the rest of the payload is unchanged) (#1940). Write and admin connections receive
 them unchanged.
 
@@ -419,7 +448,7 @@ Assistant-composed inline UI (ADR 0106) travels the same chat and session method
 event and a small method family. Everything lives behind the bundled `ui-surfaces` plugin
 ([docs/plugins/ui-surfaces.md](/build/plugins/ui-surfaces)); when the plugin is off, `chat.surfaces.list`
 answers `enabled: false` and the methods never surface a `show_ui` output;
-`chat.surfaces.get` and `chat.surfaces.pin` answer `UNAVAILABLE` with
+the other `chat.surfaces.*` methods answer `UNAVAILABLE` with
 `details.reason: "ui-surfaces-disabled"`.
 
 - `chat.surfaces.list` (`operator.sessions.read`) with `{sessionKey}` answers
@@ -435,6 +464,15 @@ answers `enabled: false` and the methods never surface a `show_ui` output;
 - `chat.surfaces.pin` (`operator.sessions.write`) with `{sessionKey, surfaceId, pinned}` flips the
   pinned boolean and answers `{ "ok": true, "surfaceId": "...", "pinned": <boolean> }`. Pinning is
   a display-only flag: it controls Canvas ordering, never session state.
+- `chat.surfaces.remove` (`operator.sessions.write`) with `{sessionKey, surfaceId, removed}` takes a
+  surface out of `chat.surfaces.list`, or puts it back, and answers `{ "surfaceId": "...", "removed": <boolean> }`.
+  Nothing is deleted: `chat.surfaces.get` still answers it, so the chat keeps showing it.
+- `chat.surfaces.media` (`operator.sessions.read`) with `{sessionKey, surfaceId, revision, mediaId}`
+  answers `{ "path": "/v2/media/t/<ticket>", "expiresAt": <epoch ms> }` for one file of a `Media` part.
+  `GET` or `HEAD` that path on the gateway's HTTP origin. The ticket is the permission: send no
+  token, and don't share or store the address. It lasts one hour and a gateway restart ends it, so ask
+  again when it answers 404. One `Range` is honoured, and `?download=1` saves the file. A file that is
+  gone answers `INVALID_REQUEST` with `details.reason: "surface-not-found"`.
 - `chat.send` accepts an optional `uiAction` param that submits a form or choice on a stored
   surface: `{ "surfaceId": "...", "revision": <int>, "actionId": "...", "data": {...} }`. The
   handler refuses a `message` body alongside the action (`ui-action-with-message`), a serialized
@@ -454,7 +492,9 @@ answers `enabled: false` and the methods never surface a `show_ui` output;
 "durationMs": <ms>?, "turnSeq": <int>? }`; when the step published a surface, an extra `ui` object is present
   (`{ "surfaceId": "...", "revision": <int> }`). `name` is a display title only - tool arguments
   and results are never included. Start frames may also carry a display `verb` (at most 64
-  characters) and `detail` (at most 200 characters): the verb and detail resolved from the shared
+  characters), `detail` (at most 200 characters) and, for a web search, web page, browser, image
+  or delete step, `hint` (at most 100 characters: the redacted search words, a public website's name, a
+  photo count, or `setup file` when an agent deletes its own `BOOTSTRAP.md` - never a path, id or command). `verb` and `detail` are the verb and detail resolved from the shared
   tool-display spec for the step's arguments, where every argument string is passed through
   `redactToolDetail` before the resolver runs (redaction must not race a cap that can cut a
   secret's closing delimiter), and both fields are redacted and capped again before sending -
@@ -464,11 +504,76 @@ answers `enabled: false` and the methods never surface a `show_ui` output;
   included. It is broadcast ordered with the session's `chat` frames and is
   droppable under backpressure rather than blocking the turn. `turnSeq` follows the rule under
   [Chat event transcript positions](#chat-event-transcript-positions).
+- `connect.params.caps` decides what a run can show. `ui-surfaces` offers the `show_ui` tool to runs
+  that the connection starts. `ui-visuals`, next to it, adds the `Diagram` and `Picture` parts.
+  Send `ui-visuals` only if the client draws both: `Picture` names a file that the client ships.
+  `ui-media` offers the `show_media` tool: send it only if the client draws the `Media` part.
 - `connect.params.renderProfile` (optional, `"full"` | `"compact"` | `"hud"`) declares how much UI
   the client can show. With `"hud"`, a `show_ui` tool result is plain text of at most four lines
   plus at most two submit actions (see [ui-surfaces plugin](/build/plugins/ui-surfaces#render-profiles)).
   `"full"`, `"compact"` and an omitted field all get the unchanged result. Any other value refuses
   the connect with `INVALID_REQUEST`.
+
+### Canvases kept in Spaces
+
+A canvas (ADR 3599) is a lasting list of items in one of a person's Spaces, such as News in Personal.
+The `ui-surfaces` plugin stores it; when the plugin is off, `canvas.spaces.list` answers
+`enabled: false` and the other methods answer `UNAVAILABLE` with `details.reason: "canvas-disabled"`.
+Every method acts for the connection's own person. A connection without one is refused with
+`canvas-person-required`.
+
+With `operator.sessions.read`:
+
+- `canvas.spaces.list` answers `{enabled, spaces: [{id, name, role, shared}], complete}`. `role` is
+  `owner`, `editor` or `viewer`. `complete: false` means that some Spaces could not be read just now.
+- `canvas.list` with `{spaceId?, archived?}` answers `{canvases}`: titles, item and unread counts, and
+  the last refresh.
+- `canvas.get` with `{canvasId, hidden?}` answers the canvas and its items. `hidden: true` answers the
+  discarded items instead. When an item's `place` has a position, `home` says whether the caller's
+  own `profile.home` could be used (`ok`, `unset`, `not-found` or `unavailable`), and with `ok` each
+  such item has `distanceKm`, whole kilometres in a straight line. Other people get their own.
+  `inCalendar` lists the days of an item that the caller has added to their calendar.
+- `canvas.calendars.list` answers `{calendars: [{id, name, state}], lastUsed?}`, the calendars the
+  caller can add items to. `state: "sign-in"` means that its account must be signed in again first.
+
+With `operator.sessions.write`:
+
+- `canvas.item.mark` with `{canvasId, key, mark}` (`opened`, `read` or `unread`) changes only the
+  caller's own view.
+- `canvas.item.hide` with `{canvasId, key, reason}` (`discard` or `not-for-us`) hides an item for
+  everyone in the Space and answers a `changeId`.
+- `canvas.item.calendar` with `{canvasId, key, day?, calendar?}` adds a dated item to the caller's own
+  calendar and answers `{day, calendarName}`. Being able to read the canvas is enough. `day`
+  (`YYYY-MM-DD`) is needed when the item lasts several days, and `calendar` when the caller has
+  several. The same item and day is added once, however often it is sent. An item without a start time
+  becomes a whole-day event, and one without an end lasts an hour. It answers `canvas-conflict`, with
+  a message for the person, when no calendar is connected or the account must be signed in again.
+- `canvas.archive` with `{canvasId, archived}` puts a canvas away or brings it back.
+- `canvas.undo` with `{changeId}` takes a change back. It answers `canvas-conflict` when a later change
+  to the same thing would be lost.
+- `canvas.keep` with `{sessionKey, surfaceId, spaceId, title?}` copies a chat surface into a Space.
+- `canvas.refresh` with `{canvasId}` asks the canvas's job for an update. The job sees the request at
+  its next check.
+
+With `operator.admin`, for background jobs:
+
+- `canvas.items.sync` with `{person, space, slug, status, items?, title?, view?, note?, nextRefreshAt?}`
+  writes items for the named person, with that person's access. `space` is a Space id, or its name.
+  The first write needs a `title` and makes the canvas. An item with a `key` that exists is updated; a
+  hidden one stays hidden. An item leaves the list after its `showUntil` day (`YYYY-MM-DD`), or after
+  the end of its `when`; it stays stored. `status` is `ok`, `failed` (keeps the items and shows `note`) or `check`
+  (writes nothing to the canvas). The answer holds the canvas's `instructions`, any `refreshRequestedAt`, and the
+  newest `hidden` items. `check` also answers `home` (`{lat, lng}`) when the named person has set one,
+  for a job that leaves out what is too far away. That can look the home up again when the kept
+  position is over 30 days old. `home` is private: a job must not log or print the answer.
+
+Refusals are `INVALID_REQUEST` with `details.reason`: `canvas-not-found` (also for a Space the person
+can't open), `canvas-read-only`, `canvas-invalid-input`, `canvas-conflict`, `canvas-person-required`
+or `canvas-person-unknown`.
+
+`canvas.changed` carries `{canvasId, spaceId}` to connections whose person can open the Space. After a
+read mark, only that person's connections get it. In a multi-process gateway it reaches only the
+process that made the change.
 
 ### Client identity
 
@@ -572,7 +677,7 @@ command family granted by the device's attached accessories — the `glass.hud.s
 `glass.hud.dismiss`, `glass.app.open`, `glass.state.get` commands — and an operator socket with
 `operator.read` + `operator.write`. It also pulls plugin glance widgets via `glance.widgets.list`.
 
-`wednesdayai-glass-node` pairs WednesdayAI Glass (ADR 0107) as both roles. The node socket is role
+`wednesdayai-glass-node` pairs WednesdayAI Experience (ADR 0107) as both roles. The node socket is role
 `node` with no scopes, `canvas` capability, and answers the `glass.*` family (`glass.hud.show`,
 `glass.hud.dismiss`, `glass.app.open`, `glass.state.get`, plus declared `glass.tool.*`). Grants
 come from the device's attached accessories (`device.accessory.attach`, profile table
@@ -873,9 +978,10 @@ command allowlist above so a gateway deny still wins. The refusal carries
     answering `{mode, outcome: "queued", runId, targetRunId}`; `targetRunId` names the run it waits
     behind and is omitted when the gateway tracks none.
   - With no active run every mode answers `{mode, outcome: "started", runId}`.
-  - When `mode` is `inject` but the active run cannot be steered, `fallback` decides: `queue`
+  - When `mode` is `inject` but the active run cannot be steered (including a run that acts for
+    another person or with other permissions), `fallback` decides: `queue`
     (default) answers `outcome: "queued"` with `reason: "fallback_queue"`, and `reject` answers
-    `outcome: "rejected"` with `reason: "run_not_steerable"` and dispatches nothing. A message the
+    `outcome: "rejected"` with `reason: "run_not_steerable"` and starts no turn. A message the
     session's own queue policy drops after admission also answers `outcome: "rejected"`, with
     `reason: "dropped_by_queue_policy"`.
   - Reusing an `idempotencyKey` replays the first response and starts no second run; a second call
@@ -890,11 +996,14 @@ command allowlist above so a gateway deny still wins. The refusal carries
     was sent. Attachment resolution runs after the last pre-start refusal (lane admission, the
     inject guard, the interrupt settle wait), so a steer refused before its turn starts consumes
     no uploads and its `uploadId` references stay retryable.
-  - A `message` that is blank once trimmed returns `INVALID_REQUEST`, as does a session whose send
-    policy denies the send. `sessions.steer` has no `replyToId` and no `expectedLeafEntryId`: a
-    steered or queued message carries neither a reply reference nor a leaf guard.
+  - A `message` that is blank once trimmed returns `INVALID_REQUEST` unless `attachments` is
+    non-empty (modes `queue`/`interrupt`; `inject` still refuses attachments). A session whose
+    send policy denies the send also returns `INVALID_REQUEST`. `sessions.steer` has no
+    `replyToId` and no `expectedLeafEntryId`: a steered or queued message carries neither a reply
+    reference nor a leaf guard.
   - `dictated` (optional boolean) marks speech-to-text provenance: some or all of `message` was
-    dictated. The turn gets a user-role "Speech input (untrusted metadata)" note so the model can
+    dictated. Unless the agent sets `speechInputNote: false`, the turn gets a user-role
+    "Speech input (untrusted metadata)" note so the model can
     tolerate mis-transcribed names (for example a homophone of a person it knows); the note is
     never persisted into the message text.
   - `location` (optional object) carries the device position the user chose to share with the
@@ -1267,7 +1376,8 @@ is authorized (see [Narrow scope method allowlist](#narrow-scope-method-allowlis
     resolution runs after the idempotency dedupe), so a replay never writes duplicate
     media-store files.
   - `dictated` (optional boolean) marks speech-to-text provenance: some or all of `message` was
-    dictated. The turn gets a user-role "Speech input (untrusted metadata)" note so the model can
+    dictated. Unless the agent sets `speechInputNote: false`, the turn gets a user-role
+    "Speech input (untrusted metadata)" note so the model can
     tolerate mis-transcribed names; the note is never persisted into the message text. It is
     ignored for `uiAction` submits, and a turn with the flag stays command-capable.
   - `location` (optional object) carries the device position the user chose to share with the
@@ -1338,7 +1448,8 @@ is authorized (see [Narrow scope method allowlist](#narrow-scope-method-allowlis
   `description` (the trimmed `agents.list[].description`, absent when unset), `userFacing`
   (present only as `false`, marking an internal agent), and `team`
   (`{ id, name?, role: "lead" | "member" }`, from `agents.teams[]`, absent when the agent is in no
-  team). For user clients the row list itself is filtered to user-facing agents, so an internal
+  team). `pictureVoice` (contract 4.33, present only as `true`) asks clients to show only the
+  agent's picture in voice mode (ADR 3392). For user clients the row list itself is filtered to user-facing agents, so an internal
   agent's row never reaches a narrow connection.
 
 #### sessions.list sorting, agent activity, and visibility
@@ -1450,6 +1561,32 @@ from the key's `agent:<id>:` prefix, or the default agent for keys without one (
 `global` and `unknown` keys). It is attribution, not the store that holds the row, so do not use
 it for store routing. Clients must not parse the key to recover the agent (ADR 0081); read this
 field instead.
+
+Each row also carries the per-chat context-assembly context (T-5236): `contextAssembly`
+(`"off" | "core"`, absent when the chat has no override), `contextAssemblyEffective`
+(`{mode: "off" | "core", source: "chat" | "agent" | "default"}` - the chat override wins, then
+`agents.list[].summaryDag.assembly`, then `agents.defaults.compaction.summaryDag.assembly`),
+`assemblyAvailable` (`false` on file storage, which keeps no assembled history), `followsAgent`
+(the assembly aspects that follow the agent configuration rather than the chat override:
+`blocks`, `recall`, `catchup`) and `lastHistoryFacts` (the last run's sanitized HistoryFacts,
+from the persisted system-prompt report; absent until a run recorded one; gateway contract
+4.51). From contract 4.51, `lastHistoryFacts` also carries these optional fields, each left
+out when unknown: `lean` (`{thinkingLeftOutTurns, toolResultsPreviewed}` — finished turns
+whose thinking the window left out and sent tool results shown as a preview), `lastRollup`
+(`{atMs, reason, wording, thisTurn}` — when and why history last rolled up and whether this
+run did the roll-up), `rolledUp` (`{summaries, messages, levels?, fromMs?, toMs?}` — what
+this run's roll-up replaced, with the calendar levels of the replaced summaries and their
+date range), and `nextRollup` (`{readySummaries}` — summaries waiting for the next roll-up).
+From contract 4.52, a run record's per-run execution `context` (ADR 1929) also records an
+explicit `assembly: {mode: "off"}` when the chat's context assembly resolved to off for that
+run (T-6229) — with no `history` section, so `lastHistoryFacts` stays absent for such runs
+rather than inventing facts. An absent `assembly` section still means no report was recorded
+(runs from before the report existed). The report never carries message text. `sessions.describe`
+adds two describe-only fields to its single row, read at describe time and never per turn or
+per list row: `catchup` (`{done, total}` - transcript chain rows whose summary frontier reaches
+their `lastSeq`) and `hotCacheRate` (the entry-chunk cache hit share over the last 20 run
+records; absent without samples). A narrow (`operator.sessions.*`) connection never receives
+any of these fields.
 
 `sessions.direct` resolves the calling device's per agent+person pair key: under a `main`
 `dmScope` it returns the per-pair shape (`agent:<id>:direct:<person|device:…>`), never the
@@ -1884,6 +2021,12 @@ Canonical names, in order: `session.started`, `session.ready`, `session.closed`,
 `transcript.delta` `payload.text` is the cumulative text of the in-progress segment. Replace the
 stored caption; do not append.
 
+In `stt-tts` sessions an `output.text.delta` with empty `text` may carry `pictures: string[]`: the ready-made
+pictures the assistant is showing, by name and in order, at most 10, with a repeated name for each
+copy to count. It replaces what the screen shows; an empty list takes it away. An agent asks for it
+with a `[[show_picture: ...]]` tag in its reply, which core removes from speech, captions and chat
+text (ADR 3392). A `care_alert` call empties it, and no picture follows in that turn.
+
 `transcript.persisted` arrives after that utterance was written to the session; reload the thread
 on it. It never carries the text. A realtime frame is `{role: "user" | "assistant"}` with no
 `turnId`. Cascaded `stt-tts` sessions also emit the event, for the assistant write only, as
@@ -2061,6 +2204,20 @@ already holds 128 entries). Every successful `set` and removing `remove` broadca
 `pronunciation.changed` with `{person}` so a second signed-in surface can refetch; the word and
 spoken form are never logged.
 
+### `user.onboarding.get` / `user.places.suggest`
+
+What a client needs to welcome someone who has just joined (ADR 3698). Both are `operator.read`,
+narrow-admitted like `user.settings.get`, and resolve the person from the connection.
+
+- `user.onboarding.get` `{}` → `{person, needed, name?, email?, placeSuggestions}`. `needed` is `true` until the
+  person has a `profile.fullName`, and always `false` for someone looked after through a care link.
+  `name` and `email` are what their sign-in said; the email is one the provider had checked.
+  `placeSuggestions` says whether a maps key is set. The answers are saved with `user.settings.set`.
+- `user.places.suggest` `{input, region?, language?}` → `{places: [{text, main, detail}]}`. `input` is
+  3-200 characters, `region` a two-letter country whose places come first. The list is empty when there
+  is no key, when Google doesn't answer, and past 60 lookups a minute for one person. Show "Google Maps"
+  with the list, and don't store it.
+
 ### `user.settings.get` / `user.settings.set`
 
 A person's own settings, stored once for them and shared by every device they own (#2793,
@@ -2078,12 +2235,31 @@ connection with no person (an admin link, an unlinked device) is refused.
   stored now; re-read, re-apply the change and retry. A write never overwrites silently.
 - Keys are a closed list, each with its own value schema and default:
 
-  | Key                          | Value                             | Default     |
-  | ---------------------------- | --------------------------------- | ----------- |
-  | `alerts.question.lowUrgency` | `"passive"` or `"time-sensitive"` | `"passive"` |
-  | `web.apps.layout`            | `NavLayout` or `null`             | `null`      |
-  | `control.nav.layout`         | `NavLayout` or `null`             | `null`      |
-  | `profile.displayName`        | string (1-64 chars) or `null`     | `null`      |
+  | Key                           | Value                                                                            | Default     |
+  | ----------------------------- | -------------------------------------------------------------------------------- | ----------- |
+  | `alerts.question.lowUrgency`  | `"passive"` or `"time-sensitive"`                                                | `"passive"` |
+  | `web.apps.layout`             | `NavLayout` or `null`                                                            | `null`      |
+  | `web.canvas.shortenLongCards` | boolean                                                                          | `false`     |
+  | `control.nav.layout`          | `NavLayout` or `null`                                                            | `null`      |
+  | `profile.displayName`         | string (1-64 chars) or `null`                                                    | `null`      |
+  | `profile.mobile`              | phone number (3-32 chars: digits, spaces, `()-`, optional leading `+`) or `null` | `null`      |
+  | `profile.fullName`            | string (1-120 chars) or `null`                                                   | `null`      |
+  | `profile.timezone`            | IANA time zone name or `null`                                                    | `null`      |
+  | `profile.aboutMe`             | string (1-1000 chars) or `null`                                                  | `null`      |
+  | `profile.home`                | string (2-200 chars) or `null`                                                   | `null`      |
+
+  The `profile.*` keys are the person's own My account › About you fields. The email shown there comes
+  from their sign-in (`user.onboarding.get`) and is not a setting. In the person's own
+  user-started direct chats, and when an agent opens a first chat with them, their names and About me
+  open the prompt's People section, quoted line by line. With a name set, the agent is told not to
+  ask for it. The mobile number, home and email are not in the prompt:
+  the agent looks them up with the `contact_details` tool, which works only in that person's own direct
+  chats. `profile.timezone` replaces `agents.defaults.userTimezone` in those chats.
+
+  `profile.home` is an address, or just a suburb. With a maps key (`tools.maps.apiKey`), the gateway
+  looks up its position and keeps it in a row that `user.settings.*` refuses. `canvas.get` uses it to
+  answer distances. Neither ever reaches another person's client, and the position never reaches a prompt. The one way to read a
+  position is `canvas.items.sync` with `status: "check"`, which needs `operator.admin`.
 
   `NavLayout` is `{v: 1, order: string[] | null, hidden: string[], pinned?: string[],
 accepted: string[]}` (#2660). Each list holds unique ids. `null` means the person never
@@ -2100,7 +2276,7 @@ Errors are `INVALID_REQUEST` with `error.details.reason`: `user_settings_person_
 `user_settings_unknown_key`, `user_settings_invalid_value` and `user_settings_too_large` (the
 value's JSON is over 16 KiB).
 
-### `care.links.*` / `care.safeContacts.set`
+### `care.links.*` / `care.safeContacts.*`
 
 Care links join a supervisor person to a member person (#3098, ADR 3098). Many-to-many: one
 person may supervise several members and a member may have several supervisors; a pair has at
@@ -2109,24 +2285,52 @@ A link grants the supervisor nothing else: session visibility (ADR 2243) and age
 (ADR 2973) are unchanged.
 
 - `care.links.list` `{includeEnded?, person?}` (`operator.read`, narrow-admitted). A person's
-  connection gets `{asSupervisor, asMember, asSafeContactFor}`: only links they are party to, with
-  any link whose other party is no longer a person left out. An `operator.admin` connection gets
+  connection gets `{asSupervisor, asMember, asSafeContactFor, names?}`: only links they are party to,
+  with any link whose other party is no longer a person left out. `names` maps the people in them to
+  the display names they have set. An `operator.admin` connection gets
   `{links}`, every link (or one `person`'s), with `orphan: true` on a link whose party was removed
   from `session.identityLinks`. `person` from a non-admin answers `care_admin_only`.
 - `care.links.get` `{id}` → `{link}`. A link the caller is not party to answers `care_not_found`.
-- `care.links.create` `{supervisor, member, label?, memberLabel?}` → `{link}` (`operator.admin`).
+- `care.links.create` `{supervisor, member, label?, memberLabel?, handoverAllowed?}` → `{link}`
+  (`operator.admin`).
   `label` is what the member calls the supervisor, `memberLabel` what the supervisor calls the
   member. The link is active at revision 1 with every alert category. A second active link for
-  the same pair answers `care_link_exists`.
+  the same pair answers `care_link_exists`. `handoverAllowed` (contract 4.38, default `false`) is
+  for a parent and their child; see `care.links.update`.
 - `care.links.update` `{id, expectedRevision, label?, clearLabel?, memberLabel?,
-clearMemberLabel?}` → `{link}` and
+clearMemberLabel?, handoverAllowed?}` → `{link}` and
   `care.links.end` `{id, expectedRevision}` → `{link}` (`operator.admin`). Both apply only at the
   stored revision (`care_revision_conflict` otherwise); an ended link answers `care_link_ended`.
-- `care.safeContacts.set` `{member, contacts}` → `{member, contacts}` (`operator.admin`) replaces
+  `handoverAllowed` (contract 4.37) lets the supervisor hand their device to the member; see
+  `care.handover.*` below.
+- `care.safeContacts.set` `{member, contacts, allowSupervisors?}` → `{member, contacts}`
+  (`operator.write`, narrow-admitted since contract 4.34) replaces
   the member's safe contacts (up to 10): people who will receive the member's alerts that
-  implicate a supervisor. An active supervisor of the member cannot be one
-  (`care_safe_contact_is_supervisor`), and a safe contact cannot be linked as a supervisor
-  (`care_supervisor_is_safe_contact`).
+  implicate a supervisor. An active supervisor of the member is refused
+  (`care_safe_contact_is_supervisor`) unless `allowSupervisors` is `true` (contract 4.31); that
+  supervisor then also gets the alerts that implicate them, until their link ends, which removes
+  them from the safe contacts. A safe contact cannot be linked as a
+  supervisor (`care_supervisor_is_safe_contact`). The call also sends the member's waiting alerts
+  (see `care.alerts.*` below) to the new contacts (contract 4.32).
+  An `operator.admin` connection chooses anyone. A person (contract 4.34) chooses only for a member
+  they supervise now (`care_not_found` otherwise), at least one contact
+  (`care_safe_contact_required`), and only from `choices` below or themselves with
+  `allowSupervisors`; any other name answers `care_not_allowed`, whether or not it has an account.
+- `care.safeContacts.list` `{}` (`operator.read`, narrow-admitted, contract 4.34) →
+  `{person, supervised, self?, changes}`, the caller's own view. `supervised` has one row per member
+  they supervise: `{member, safeContacts, fallback, choices}`. `fallback` is `true` when no safe
+  contact is set and care admins would be told; it never names them. `choices` lists who the caller
+  may choose besides themselves: `{person, safeContactFor}`, the current safe contacts and those of
+  the caller's other members in the same family. Two members who both have other supervisors, but
+  none in common, count as different families. `self` is present when someone supervises the caller:
+  `{told}`, who an alert that implicates a supervisor would reach. `changes` holds the last 30 days
+  of changes that touch the caller, newest first: `{id, member, role, safeContacts?, setBy?,
+setAtMs}`, `role` `member`, `supervisor`, `added` or `removed`. The new `safeContacts` are only for
+  `member` and `supervisor`; `setBy` is absent when an admin made the change.
+- A change of safe contacts, including one made by ending the link of a supervisor who was a safe
+  contact, sends `care.safeContacts.changed` `{member}` to the member, their
+  supervisors and the contacts added or removed, and a push ("Something changed in Care") to each
+  of them except whoever made it.
 - Each create, update or end sends `care.links.changed` `{link}` to the supervisor's and the
   member's connections only.
 - `care.people.setName` `{person, name?}` → `{person, name?}` (`operator.admin`) sets the
@@ -2136,15 +2340,65 @@ clearMemberLabel?}` → `{link}` and
 Other errors (`INVALID_REQUEST`, `error.details.reason`): `care_person_required` (a non-admin
 connection with no person), `care_unknown_person`, `care_self_link`.
 
+### `care.handover.*`
+
+A supervisor hands their own browser or phone app to a member and gets it back with a PIN (ADR 3434, contract
+4.37). While handed over, the device acts as the member on one session. `agents.list`,
+`sessions.list` and `sessions.direct` answer for that session only, a closed list of chat, voice
+and read-only care methods is served, and any other method or session key answers
+`INVALID_REQUEST` with `error.details.reason` `device_handed_over`. Only that session's events are
+sent. Starting, ending, suspending or releasing a hand-over closes every socket of the device; the
+client reconnects and calls `care.handover.get`.
+
+An app and its web view are handed over together (contract 4.42): the web view sends
+`appLocks: true` when the app it runs in locks its own screens (host ability `handover.lock`), and
+can't be handed over without it. The app's own sockets may then call only `care.handover.get`,
+`device.self`, `device.companion.issue` and `health`. No push goes to a handed-over device; care
+alerts still open when it is returned are pushed to it then.
+
+- `care.handover.get` `{appLocks?}` (`operator.read`, narrow-admitted) → `{active?, members, hasPin,
+canAddChild?}`.
+  `members` are those the calling device can be handed to: `{member, name, agentId, agentName,
+pictureVoice, earlierChatsShown, lastHandoverAtMs?}`; `lastHandoverAtMs` is the last activity in a
+  chat they had on a handed-over device; empty for an app's web view without `appLocks`, or a non-browser client. `active`
+  is present on a handed-over device: `{member?, memberName?, ownerName, agentId?, sessionKey?,
+earlierChatsShown, suspended}`. With `suspended`, only this method and `care.handover.end` work.
+- `care.handover.start` `{member, pin?, appLocks?}` (`operator.write`, narrow-admitted) → `{ok}`. `pin` is four
+  digits, needed the first time only.
+- `care.handover.end` `{pin}` (`operator.write`, narrow-admitted) → `{ok}`, from the handed-over
+  device. A wrong PIN answers `care_handover_pin_wrong` with `triesLeft`; after five,
+  `care_handover_pin_locked` with `retryAfterMs`.
+- `care.handover.setPin` `{pin}` and `care.handover.setEarlierChats` `{member, enabled}`
+  (`operator.write`, narrow-admitted) → `{ok}`, from any device that is the caller's right now.
+- `care.handover.addChild` `{name, label?}` (`operator.write`, narrow-admitted, contract 4.39) →
+  `{member}` adds a person with no account and links them to the caller with hand-over allowed.
+  `label` is what the child calls the caller. It needs `care.addChildren`, and a caller nobody looks
+  after (`care_add_child_not_allowed` otherwise); `care.handover.get` then answers
+  `canAddChild: true`. Also `care_child_name_taken`, and `care_child_limit` after 10.
+- `care.handover.release` `{person}` (`operator.admin`) → `{person, devices}` returns all of a
+  supervisor's handed-over devices and clears their PIN.
+
+Other reasons: `care_handover_device` (this device can't be handed over),
+`care_handover_not_allowed`, `care_handover_no_agent`, `care_handover_pin_exists`,
+`care_handover_pin_required`, `care_handover_none` (not handed over), `care_handover_no_pin`.
+
 ### `care.alerts.*`
 
 Care alerts (#3116, ADR 3116, contract 4.17) are raised by an agent's `care_alert` tool in the
 member's own direct turn, or by a plugin through `api.care.raiseAlert`. Each alert is about one
 member and is routed once, when it is raised: to the supervisors of the member's active links;
-when it implicates a supervisor, to the member's safe contacts instead, else to the care admins
-minus every supervisor of the member. With nobody to route to it goes to the care admins and is
-marked `delivery: "undelivered"` (stored with no recipients when there are none). The
+when it implicates a supervisor, to the member's safe contacts instead (a supervisor only when an
+admin allowed them there), else to the care admins
+minus every supervisor of the member; when a relative or a babysitter is the cause, to the
+supervisors and the safe contacts, minus the person named (#3726). With nobody to route to it goes to the care admins and is
+marked `delivery: "undelivered"` (stored with no recipients when there are none). A supervisor or
+safe contact who is no longer in `session.identityLinks` is passed over (contract 4.32). The
 recipients are fixed: ending a link later does not remove anyone from an existing alert.
+
+The exception is an alert that reached nobody (contract 4.32). When `care.safeContacts.set` names
+a safe contact, that member's unresolved alerts that implicate a supervisor and have no recipients
+are sent to the contacts, with the push and the `care.alert` event. Anyone who has ever supervised
+the member is left out, so an old alert never goes to someone it may be about.
 
 An alert is `{id, ref, member, agentId, severity, category, note, implicatesSupervisor, delivery,
 state, acknowledgedBy?, acknowledgedAtMs?, resolvedBy?, resolvedAtMs?, resolutionNote?,
@@ -2154,7 +2408,9 @@ their own view: a recipient's never includes `recipients`, and names who acknowl
 resolved only when that was the caller; the member's lists who was told (`{person, reason,
 label?}`, `reason` `link`, `safe-contact` or `care-admin`); an admin's is complete, except that an
 admin connection on a device owned by a supervisor of the member never sees that member's alerts
-that implicate a supervisor.
+that implicate a supervisor, unless that supervisor is one of the recipients. `implicatesSupervisor`
+is true when a supervisor may be the cause, which is always so for a relative or babysitter, also
+when others were told. An adult left out never sees the alert, in any view linked to them.
 
 - `care.alerts.list` `{member?, state?, limit?, beforeMs?}` → `{alerts}` (`operator.read`,
   narrow-admitted), newest first. A person sees the alerts they were told about and the alerts
@@ -2163,8 +2419,11 @@ that implicate a supervisor.
 - `care.alerts.ack` `{id, expectedRevision}` → `{alert}` (`operator.write`, narrow-admitted):
   `open` to `acknowledged`. `care.alerts.resolve` `{id, expectedRevision, note?}` → `{alert}`:
   any open state to `resolved`. Only a recipient may write (`care_not_allowed`; the member is not
-  one), at the stored revision (`care_revision_conflict`); an alert already in that state answers
-  `care_alert_state`. Either stops the red re-notify.
+  one), except that an `operator.admin` connection on a device linked to a person may resolve an
+  alert it can see that has no recipients, or that was sent to that person
+  (`care_person_required` when the device is not linked).
+  Both apply only at the stored revision (`care_revision_conflict`); an alert already in that
+  state answers `care_alert_state`. Either stops the red re-notify.
 - `care.alert` `{alert}` is sent on raise, ack and resolve to the recipients' connections and the
   member's (the member's only for alerts their own agent turn raised), each with their own view,
   on the gateway that made the change. Other gateways' clients see it on their next list.
@@ -2174,6 +2433,154 @@ Each recipient's phone gets an APNs push of kind `care`: title "Care", body "New
 `wai: {kind: "care", id}` for registrations with `watchAnswers: 2`. Care pushes are never muted.
 An open red alert is pushed again every `care.alerts.redRenotifyMinutes` (default 30) until a
 recipient acknowledges or resolves it; in a cluster, exactly one gateway sends each repeat.
+
+### `care.overview`
+
+`care.overview` `{}` (`operator.admin`, #3377, contract 4.32) returns what the Control UI's Care
+page shows: `{enabled, triage, viewer?, persons, links, people, alerts, hiddenAlerts}`. With
+`care.enabled` off, `enabled` is `false` and everything else is empty.
+
+- `triage` (contract 4.40) is `true` while someone is on duty: read `care.triage.list` for the queue.
+- `viewer` is the person the calling device is linked to, absent when it is not linked.
+- `links` holds every active care link. `people` has one row per configured person with an active
+  supervisor, or with an alert in `alerts` that implicates one: `{person, safeContacts, told, fallback}`. `told` is who an alert that implicates a
+  supervisor would reach now (empty: nobody), and `fallback` the care admins it would reach with no
+  safe contact set.
+- `alerts` holds the unresolved alerts that reached nobody, newest first, from the newest 200.
+- `hiddenAlerts` counts the ones that may be about the viewer: alerts that implicate a supervisor
+  of a member the viewer has supervised, or every implicating alert when the device is not linked.
+  Nothing else about them is sent. The count drops once an alert is delivered, so a viewer who
+  looks after several members can work out whose it was by naming a safe contact.
+
+### `care.triage.*`
+
+The queue of care alerts the operator's own team handles because no adult in the family picked them
+up (ADR 3422, contract 4.40, all `operator.admin`). It is off, and its lists are empty, until
+someone is on duty. An unresolved alert joins it when it reached nobody, or when it is red and
+nobody who was told has acknowledged it within `care.triage.notOpenedMinutes`.
+
+- `care.triage.list` `{}` → `{duty?, viewer?, open, handled, hidden, hiddenWithoutTeam, more,
+  childProtection}`.
+  - `open` holds the waiting and taken alerts, red ones first, then the soonest `takeByMs`.
+    `handled` holds the ones closed in the last 90 days: red ones nobody reviewed, then newest first. `hidden` counts the open ones
+    that may be about the viewer; nothing else about them is sent. `hiddenWithoutTeam` counts those
+    nobody on duty may handle. `more` is `true` past the first 200 open ones. Red alerts nobody
+    reviewed stay in `handled` after 90 days.
+  - An entry is `{alert, reason, status, addedAtMs, takeByMs, takenBy?, closedBy?, closedAtMs?,
+reviewedBy?, nextPerson?, team, doNotContact, safeAdults, history}`. `reason` is `reached-nobody` or `not-opened`,
+    `status` `waiting`, `taken` or `closed`. `team` lists who may be handed it, `doNotContact` everyone who ever
+    supervised the member when it may be about one of them, and `safeAdults` the safe contacts who
+    never did. `history` rows are
+    `{kind, atMs, by?, person?, reached?, contact?, note?}`; a `called` row with `reached: false`
+    went to nobody's phone.
+- `care.triage.take` `{id, from?}`: takes a waiting alert, or with `from` takes it over from the
+  person who has it.
+- `care.triage.decline` `{id}`: the caller can't, so the next person is told now.
+- `care.triage.handOver` `{id, to}`: asks a team member to take it; it waits again until they do.
+- `care.triage.record` `{id, contact?, note, close?}`: writes what was done, by the person who has
+  it. `contact` is `child-protection`, `police`, `safe-adult`, `family` or `other`. `close: true`
+  closes it. That also resolves an alert that reached nobody; one the family was sent stays open for
+  them.
+- `care.triage.review` `{id, reopen?, note?}`: someone other than who closed it says nothing more is
+  needed, or with `reopen: true` and a note takes it back up.
+- `care.triage.setDuty` `{onDuty?, backup?, lead?}`: who is told first, next and last. `{}` turns
+  the queue off.
+
+The writes answer `{ok: true}` and need a device linked to a person (`care_person_required`). A
+person an alert may be about can't read or act on it (`care_not_found`). Other refusals:
+`care_alert_state` (someone else changed it first), `care_not_allowed`, `care_note_required`,
+`care_duty_required` and `care_unknown_person`. `care.alerts.resolve` by an admin on an alert in the
+queue answers `care_alert_in_triage`.
+
+Team members get an APNs push of kind `care` that names nobody and has no alert id. Red alerts move
+to the next person every `care.triage.urgentMinutes`, day and night, until someone takes them and
+writes a note (a taken one starts again with whoever has it). Others are pushed between
+08:00 and 20:00 only (`agents.defaults.userTimezone`).
+
+### `channel.pair.*`
+
+People asking to message the gateway on a chat channel, and who may already (`operator.pairing`,
+contract 4.35). The Control UI's Approvals page reads and decides through these; they use the same
+store as `wednesdayai pairing`.
+
+- `channel.pair.list` `{}` → `{pending, allowed, open, unread}`. Every row carries `channel`,
+  `channelName` and `accountId`.
+  - `pending` rows add `id`, `name?` (what the sender calls themselves), `code`, `agent` (the agent
+    their messages would reach) and `requestedAtMs`. A `/link` code is a secret between its sender
+    and the app, so those requests are never listed, and `approve` and `reject` don't accept them.
+  - `allowed` rows add `id`, `person?` (from `session.identityLinks`) and `source`: `approved` can
+    be removed here, `config` comes from the channel's `allowFrom`. The list follows each account's
+    direct message policy: approvals don't count under `allowlist`, and nobody is listed under
+    `disabled` or for an account that is switched off. Telegram's per-chat policies
+    (`direct.<id>.dmPolicy`) aren't reflected.
+  - `open` holds the accounts anyone can message. `unread` holds the accounts whose requests or
+    settings couldn't be read, with `waiting: true` when requests may be missing from `pending` too.
+  - Channels without direct messages, such as Twitch, are left out.
+- `channel.pair.approve` and `channel.pair.reject` `{channel, code}` → `{channel, accountId, id}`.
+  A request that expired or was already decided answers `INVALID_REQUEST`, and so does approving
+  under `allowlist` or `disabled`, where it would let nobody in. The sender isn't told.
+- `channel.pair.remove` `{channel, accountId, id}` → `{removed}` takes an approved sender off and
+  cancels any request or `/link` code of theirs that is still waiting.
+
+There is no event: clients poll `channel.pair.list`.
+
+### `approvals.history.list`
+
+Approval decisions made through the gateway (`operator.admin`, contract 4.36) in the last 90 days,
+kept in the session database. The Control UI's History tab reads it. It isn't a complete audit
+record: decisions made with `wednesdayai pairing`, with `/pair approve` in a chat, or by the command
+line while the gateway is stopped are not in it. Neither are edits to the allowed lists or the rules,
+or what people do for themselves (`identity.link.claim`, `identity.logout`,
+`identity.devices.remove`). An older entry is never returned; its row is deleted when the next
+decision is saved.
+
+- Params: `kinds?` (any of `command`, `device`, `node`, `person`), `search?` (matches the subject,
+  agent, place and who decided, ignoring case), `limit?` (1 to 200, default 50) and `after?`
+  `{id, decidedAtMs}`, the last entry of the page before.
+- Result: `{entries, more, retentionDays}`, newest first. An entry is `{id, kind, outcome, subject,
+agent?, place?, decidedBy?, decidedAtMs}`.
+  - `outcome` is `allow-once`, `allow-always`, `deny` or `expired` for a command, and `approved`,
+    `rejected` or `removed` for the rest.
+  - `subject` is the command, with recognised secrets hidden and cut at 2,000 characters, or the
+    name of the device, node or person.
+  - `place` is the node a command would run on, or the channel a person wrote from, with
+    its account when that isn't the default one: `Telegram · work`.
+  - `decidedBy` is the person linked to the deciding device, or what that client calls itself. It is
+    left out when nobody answered.
+- Saving is best effort: a decision never waits for its entry or fails with it.
+
+### `media.storage.migrate` and `media.storage.check`
+
+Copy existing chat files into the media store, and check what it holds (`operator.admin`, contract
+4.53). `wednesdayai media` calls them. Each call works for about 20 seconds; while the result has a
+`cursor`, call again with it.
+
+- `media.storage.migrate` `{execute?, from?, cursor?}` → `{files, diskFull, cursor?}`. Without `execute` it
+  only says what it would do. `execute` answers `INVALID_REQUEST` while `media.storage.mode` is not
+  `store`. `from` is the full path of another folder on the gateway's machine.
+  - A file is `{name, size, state, inChat}`. `state` is `new` (still to be copied, in a dry run), `copied`,
+    `stored` (it was there already) or `failed`. `inChat` says whether it belongs to a chat. Files that a
+    chat names come first, then every file by name, so most come twice.
+  - `diskFull: true` ends the run: less than 5 GB would be left.
+- `media.storage.check` `{deep?, cursor?}` → `{checked, problems, cursor?, summary?}`. `deep` reads every
+  byte instead of comparing sizes. A problem is `{problem, blobId, ownerId, items}` with `problem` `missing`,
+  `damaged` or `unreadable`. The last result carries `summary`: `{owners, unlisted, freeBytes?}`, where `unlisted` are files
+  older than a day that the database does not know.
+- The inbox plugin adds `inbox.attachments.migrate` `{execute?, cursor?}` → `{files, diskFull, cursor?}`, where
+  `files` holds `{count, bytes}` per state.
+
+### `care.topics.list`
+
+Daily topics (care links phase 3, ADR 3098 amendment, contract 4.28) are short labels for what a
+member talked about each day: at most 8 a day, each 1 to 3 words, never messages, quotes or
+names. A producer stores them with `api.care.putTopics`; the gateway drops any topic that is
+longer, quoted, or contains a person's name, display name or link label. Topics are kept 90 days.
+
+- `care.topics.list` `{member, fromDay?, toDay?, limit?}` → `{member, days: [{day, topics}]}`
+  (`operator.read`, narrow-admitted). Days are `YYYY-MM-DD` in the member's calendar, newest
+  first, only days with stored topics; `limit` is days (1 to 31, default 14). Every agent's topics
+  of a day are merged. The caller must be the member, or a supervisor with an active link that
+  shares topics. Anyone else, including safe contacts and care admins, gets `care_not_found`.
 
 ### `client.attention.set`
 
@@ -2615,9 +3022,13 @@ A phone registers for alerts with `node.event` `push.apns.register` (`{token, to
 alertPreview?, watchAnswers?, routing?}` in `payloadJSON`). The registration is stored per node and
 replaced by the next register.
 
+A reply alert (`openclaw.kind: "chat.final"`) has the notification category `wai-chat-reply`, for
+which the watch app draws its own buttons, and `openclaw.hearSeconds`, about how long the
+reply takes to hear (counted on its first 8,000 characters; left out when there is no text).
+
 `node.event` `push.apns.unregister` (empty payload) drops the node's registration: the gateway
 sends that device no alerts until it registers again. The device's session follows are kept.
-WednesdayAI Glass sends it when the person switches to another gateway, and registers again on
+WednesdayAI Experience sends it when the person switches to another gateway, and registers again on
 switching back. A gateway that predates the event ignores it and keeps alerting.
 
 Dropping the registration also drops the gateway's APNs background wake for that node, so a
