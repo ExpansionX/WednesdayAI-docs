@@ -1188,7 +1188,7 @@ unchanged.
 - **`none`** — everything the gateway answers without session storage: chat turns (`chat.send`,
   `chat.abort`, `sessions.abort`), live control, diagnostics, `doctor.*`, `health`, `status`, and
   `sessions.storage.status` (so operators can see why storage is not ready). `health` and `status`
-  never hold and never throw on storage: their session sections degrade to
+  never hold and never throw on storage during startup: their session sections degrade to
   `sessions: { unavailable: "<reason>" }` while storage is starting or failed.
 
 While a `required` method's request is in flight, the storage state decides the answer:
@@ -1211,6 +1211,22 @@ While a `required` method's request is in flight, the storage state decides the 
   methods is permanent until an operator acts; a client may latch on it. No handler runs after a
   failed start, so a write can never land outside the database.
 - **Ready:** the handler runs unchanged.
+
+At shutdown entry, a gateway-wide request gate refuses new authorized WebSocket requests,
+including methods classified `none` and plugin methods, without the storage fence's hold.
+The answer is `RECOVERY_NOT_READY` with `message: "gateway is stopping"`, `retryable: true`,
+`retryAfterMs: 500`, and
+`details: { producer: "gateway", phase: "stopping", reasonCodes: ["gateway_stopping"] }`.
+Requests already in flight drain before session storage and plugin services close. Replies
+that complete that work (`node.invoke.result`) remain accepted and tracked until the drain
+finishes; after that, they receive the same stopping answer. Waiting for a person's exec
+approval does not hold up shutdown: once registered and forwarded, `exec.approval.request`
+and `exec.approval.waitDecision` leave the drain while awaiting the decision. Shutdown does
+not expire or decide those approvals.
+
+The drain lasts at most 5 seconds, also respecting the shutdown deadline and reserving
+5 seconds for storage close. If the budget expires, shutdown logs a warning and continues;
+handlers still running after that limit are not guaranteed access to storage.
 
 Clients that receive `RECOVERY_NOT_READY` should retry after `retryAfterMs`; the web client does
 this automatically.

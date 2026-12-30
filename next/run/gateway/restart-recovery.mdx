@@ -149,7 +149,16 @@ gateway log lines `restart-recovery journal unavailable` / `restart-recovery own
 unavailable`, `storage.v1` (`wednesdayai status` or `wednesdayai doctor --deep`), and the
 restart-recovery troubleshooting below.
 
-During shutdown the hold applies in reverse: the storage state turns `stopping` at shutdown entry, so requests arriving between admission close and socket close answer retryable `RECOVERY_NOT_READY` (`storage_stopping`, "gateway is stopping") instead of a storage error, held for up to the same 10 seconds. The socket can close before the hold expires, though, so a client may instead see the connection drop. `RECOVERY_NOT_READY` is retryable: send the request again and it lands on the next process. The connection drop needs no retry from a `GatewayClient` caller (the Node client behind the CLI, TUI, and node host): a request issued while the socket is down is held and sent once the client reconnects, for up to 30 seconds. Reconnect attempts come 1, 3, 7, and 15 seconds after the close, so a restart that is listening again within 15 seconds delivers the held request. The ACP bridge does not hold requests: a prompt sent while the gateway is away fails at once, and the editor can send it again. A request that was already sent when the socket dropped still fails with `gateway closed (1012): service restart`, because the old process may have run it.
+During shutdown, new authorized WebSocket requests answer retryable `RECOVERY_NOT_READY`
+(`gateway_stopping`, "gateway is stopping") immediately, including methods that do not require
+session storage. Requests already in flight drain for at most 5 seconds within the shutdown
+budget before session storage and plugin services close; if the budget expires, shutdown logs
+a warning and continues. Node invocation replies remain accepted until the drain finishes.
+Pending exec approval decision waits do not hold up shutdown, and shutdown does not expire
+or decide those approvals.
+See the [protocol shutdown contract](/next/run/gateway/protocol#session-storage-readiness) for the error details.
+`RECOVERY_NOT_READY` is retryable: send the request again and it lands on the next process.
+The connection drop needs no retry from a `GatewayClient` caller (the Node client behind the CLI, TUI, and node host): a request issued while the socket is down is held and sent once the client reconnects, for up to 30 seconds. Reconnect attempts come 1, 3, 7, and 15 seconds after the close, so a restart that is listening again within 15 seconds delivers the held request. The ACP bridge does not hold requests: a prompt sent while the gateway is away fails at once, and the editor can send it again. A request that was already sent when the socket dropped still fails with `gateway closed (1012): service restart`, because the old process may have run it.
 
 ## What recovers
 
