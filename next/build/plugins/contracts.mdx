@@ -21,12 +21,12 @@ re-exported from `wednesdayai/plugin-sdk`.
 
 | Contract   | Constant                    | Current version | Root types                                                                                                                                                                                                                                                                                                         | You implement                                                                                       |
 | ---------- | --------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `sdk`      | `SDK_CONTRACT_VERSION`      | `2.110`         | The public `wednesdayai/plugin-sdk` barrel and its declared subpaths                                                                                                                                                                                                                                               | nothing — core provides all of it                                                                   |
-| `plugin`   | `PLUGIN_CONTRACT_VERSION`   | `2.25`          | `OpenClawPluginApi`, `OpenClawPluginDefinition` (`src/plugins/types.ts`), `PluginManifest` (`src/plugins/manifest.ts`), `PluginRuntime` (`src/plugins/runtime/types.ts`), `ChannelPlugin` (`src/channels/plugins/types.plugin.ts`), `ChannelCapabilities` and `ChannelMeta` (`src/channels/plugins/types.core.ts`) | `OpenClawPluginDefinition`, `PluginManifest`, `ChannelPlugin`, `ChannelCapabilities`, `ChannelMeta` |
-| `hooks`    | `HOOKS_CONTRACT_VERSION`    | `1.5`           | Every `PluginHook*` type in `src/plugins/types.ts`                                                                                                                                                                                                                                                                 | the `PluginHook*Result` payloads your handlers return                                               |
-| `ingress`  | `INGRESS_CONTRACT_VERSION`  | `1.10`          | `MsgContext` (`src/auto-reply/templating.ts`), `InboundUserContext` (`src/auto-reply/reply/inbound-meta.ts`), `PluginRuntimeChannel` (`src/plugins/runtime/types-channel.ts`), `ChannelGatewayAdapter` and `ChannelGatewayContext` (`src/channels/plugins/types.ts`)                                               | `MsgContext`, `ChannelGatewayAdapter`                                                               |
+| `sdk`      | `SDK_CONTRACT_VERSION`      | `2.128`         | The public `wednesdayai/plugin-sdk` barrel and its declared subpaths                                                                                                                                                                                                                                               | nothing — core provides all of it                                                                   |
+| `plugin`   | `PLUGIN_CONTRACT_VERSION`   | `2.33`          | `OpenClawPluginApi`, `OpenClawPluginDefinition` (`src/plugins/types.ts`), `PluginManifest` (`src/plugins/manifest.ts`), `PluginRuntime` (`src/plugins/runtime/types.ts`), `ChannelPlugin` (`src/channels/plugins/types.plugin.ts`), `ChannelCapabilities` and `ChannelMeta` (`src/channels/plugins/types.core.ts`) | `OpenClawPluginDefinition`, `PluginManifest`, `ChannelPlugin`, `ChannelCapabilities`, `ChannelMeta` |
+| `hooks`    | `HOOKS_CONTRACT_VERSION`    | `1.9`           | Every `PluginHook*` type in `src/plugins/types.ts`                                                                                                                                                                                                                                                                 | the `PluginHook*Result` payloads your handlers return                                               |
+| `ingress`  | `INGRESS_CONTRACT_VERSION`  | `1.13`          | `MsgContext` (`src/auto-reply/templating.ts`), `InboundUserContext` (`src/auto-reply/reply/inbound-meta.ts`), `PluginRuntimeChannel` (`src/plugins/runtime/types-channel.ts`), `ChannelGatewayAdapter` and `ChannelGatewayContext` (`src/channels/plugins/types.ts`)                                               | `MsgContext`, `ChannelGatewayAdapter`                                                               |
 | `delivery` | `DELIVERY_CONTRACT_VERSION` | `1.0`           | `ChannelOutboundAdapter`, `ChannelOutboundContext`, `ChannelPollContext` and `ChannelPollResult` (`src/channels/plugins/types.ts`), `ChannelOutboundPayloadContext` (`src/channels/plugins/types.adapters.ts`), `OutboundDeliveryResult` (`src/infra/outbound/deliver.ts`)                                         | `ChannelOutboundAdapter`, `ChannelPollResult`, `OutboundDeliveryResult`                             |
-| `gateway`  | `GATEWAY_CONTRACT_VERSION`  | `4.48`          | Every exported wire type in `src/gateway/protocol/schema/types.ts`, plus the `ProtocolSchemas` registry (`src/gateway/protocol/schema/protocol-schemas.ts`)                                                                                                                                                        | request `*Params` payloads and `RequestFrame`                                                       |
+| `gateway`  | `GATEWAY_CONTRACT_VERSION`  | `4.57`          | Every exported wire type in `src/gateway/protocol/schema/types.ts`, plus the `ProtocolSchemas` registry (`src/gateway/protocol/schema/protocol-schemas.ts`)                                                                                                                                                        | request `*Params` payloads and `RequestFrame`                                                       |
 
 Each root type carries a direction, and the snapshot records it per entry:
 
@@ -40,6 +40,86 @@ The exact per-type split lives in `scripts/contract-surface/roots.ts`.
 The `gateway` contract is special: its major equals `PROTOCOL_VERSION` in
 `src/gateway/protocol/schema/protocol-schemas.ts`, because the wire protocol between clients and
 the gateway is observable outside the plugin boundary.
+
+### Media message views
+
+```typescript
+import { getUserMessageContent, toModelMessage, toModelMessages } from "wednesdayai/plugin-sdk";
+
+// `message` is a user message returned by the storage facade.
+const media = getUserMessageContent(message);
+const modelMessage = toModelMessage(message);
+const modelHistory = toModelMessages(messages);
+```
+
+These synchronous, in-memory functions do not perform I/O. Storage returns the typed message,
+ordered attachment references and its own `attachmentDerivations`. `toModelMessage` returns the
+model view without changing the stored message. Use it before rebuilding model history in a
+context owner; core supplies the model view to `context.project` and `context.prune`. `agent_end`
+listeners also get it in `messages` and `prompt`, without the channel framing of queued batches.
+
+New messages carry `__openclaw.savedAsTyped: true`. Each attachment records `mediaId`, `fileName`,
+`kind`, `mimeType`, `size` and `order`. Each derivation records `mediaId`, `kind`, `text` and
+`outputIndex`, plus `part` for collected batches. Kinds are `image.description`,
+`audio.transcription`, `video.description` and `file.text`.
+
+Derivations travel on each message's carrier in memory and live in the separate
+`attachment_derivations` column at rest. They survive export/import, forks and hydration.
+`sessions.export` returns them in a separate `derivations` array keyed by `entryId`, not in the
+raw entry lines. Keep that array when archiving an export. A JSONL import can carry sidecar
+records shaped as `{ type: "attachmentDerivations", entryId, derivations }`; the importer pairs
+them by entry id and does not create transcript entries for them.
+
+The same column also stores each message's **model-prompt context** — the exact model-facing
+prompt core sent for that message, kept so a queued batch or a reloaded standalone message
+rebuilds its model text byte for byte. Records are `{ type: "message.model-prompt", part, text }`
+for one collected-batch item (`part` is the batch's explicit 1-based `Queued #N`) and
+`{ type: "message.model-prompt", text }` (no part) for a single message's whole-body prompt; an
+empty text is a valid captured prompt. Context records never name a media id: they are model
+context, not derivations of any file. In memory they ride the carrier as `modelPrompts` (batch)
+and `modelPrompt` (single body). They are model metadata, stripped from persisted messages and
+raw entry bytes. `chat.history`, previews, titles, saved quote previews and search snippets use
+the display view. Model readers, including the bundled memory/journal hooks and learning-core,
+receive the model view; their workspace memory files can contain derived text and channel
+framing. Exports carry the structured context in `sessions.export`'s separate sidecar
+(`modelPrompt` / `modelPrompts` per entry), and JSONL imports pair it by entry id.
+
+Collected batches retain ordered message and overflow parts; the shared model view rebuilds
+the queue layout from those parts. Joined model copies are idempotent and retain the original
+typed text for display; their transient projection metadata is not persisted.
+
+A `before_message_write` hook can replace a saved-as-typed user message without copying its
+internal carrier: core retains its files, derivations and ingress. Changing the words or
+structured parts invalidates the cached model prompts. If a hook rewrites a batch's body
+without updating its parts, core saves one synthetic message with the rewritten words and all
+its files and derivations; it does not guess new parts from queue headers. That opaque
+replacement no longer has per-part display rows or per-part reply quotes.
+
+Do not use a display-only `chat.history` response as model history, or match a derivation to a
+message by its caption, nearby time or attachment position. Resolve the current message by its
+ingress carrier id. Do not send `__openclaw` metadata to a provider: core strips it at the
+provider boundary.
+
+History and memory search can match text inside a file. Their snippets show the saved words
+and name the matching file rather than quoting its generated description or transcript.
+
+Client history returns attachment metadata without derivations or local paths. To open a file,
+call `chat.attachments.media` with `{ sessionKey, mediaId }`; it returns
+`{ url, expiresAt, mimeType, fileName, bytes? }`. The device must be allowed to read the chat, including any
+handover restriction, and the media id must belong to one of that chat's saved messages.
+Unavailable and unauthorized files both return not found.
+
+The returned URL works without an authorization header for one hour. Append `?download=1` to
+download rather than preview. Restarting the gateway invalidates outstanding URLs; request a
+fresh URL once on a load failure before offering a retry. Treat these URLs as credentials.
+
+`chat.send` and queued `sessions.steer` accept `replyToId` as either a saved message id or a
+queued run id. Include `replyToTranscriptId` for a message from an earlier transcript of the
+same chat. A quoted steer queues rather than injecting into the active run. The gateway resolves
+the target within that chat when the reply runs; if the target is gone, it keeps the linkage
+without inventing a quote.
+
+For storage and upgrade behavior, see [Session storage](/next/build/concepts/session#typed-messages-and-attachment-derivations).
 
 ### Formatted text and tick boxes (sdk 2.124)
 
