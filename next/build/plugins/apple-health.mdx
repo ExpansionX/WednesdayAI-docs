@@ -1,0 +1,88 @@
+---
+summary: "Apple Health plugin: keeps daily totals the phone app sends, one row per person and day, and lets the agents that person allows read them"
+read_when:
+  - You want an agent to see sleep, activity or weight over weeks, not only today
+  - You are enabling the apple-health plugin
+  - You want to know which agents can read health data, or delete what is stored
+audience: user
+component: apple-health
+sources:
+  - extensions/apple-health/index.ts
+  - extensions/apple-health/openclaw.plugin.json
+  - extensions/apple-health/src/day.ts
+  - extensions/apple-health/src/store.ts
+  - extensions/apple-health/src/tool.ts
+  - extensions/apple-health/src/live-reading.ts
+  - extensions/apple-health/src/gateway-methods.ts
+generated: 2027-01-02
+title: "Apple Health"
+---
+
+# Apple Health (plugin)
+
+The WednesdayAI iPhone app can read today's Apple Health numbers live. This plugin adds a
+history: when you share Apple Health, the app sends daily totals, the gateway keeps one row per
+person and day, and your agents can answer questions such as "how did I sleep this month?".
+
+The plugin is bundled and disabled by default.
+
+## Turning it on
+
+```json
+{
+  "plugins": {
+    "entries": {
+      "apple-health": { "enabled": true }
+    }
+  }
+}
+```
+
+Your phone must be linked to you as a person (`session.identityLinks`). If an agent has a tool
+allowlist, add `apple_health_history` to it.
+
+Totals are stored in the same database as your sessions: the Postgres schema
+`plugin_apple_health`, or a SQLite file of their own. `plugins.entries["apple-health"].config.storage`
+takes the same optional `backend`, `sqlitePath`, `databaseUrl` and `schema` as other plugins.
+
+## What is stored
+
+Each day holds only what Apple Health had for it:
+
+- steps, exercise minutes and active energy
+- sleep: time asleep and in bed, each stage, bed time and wake time. A night counts on the day
+  it ends
+- resting heart rate, heart rate variability and cardio fitness (VO2 max)
+- workouts: type, start, length, distance and energy
+- weight and body fat
+
+Days are kept until you delete them. A day sent again replaces the earlier copy.
+
+## Who can read it
+
+Each person has one list of agents. Until you change it, the agents `health-specialist` and
+`main` can read your data and no other agent can. The same list covers the stored history and the
+phone's live `health.summary` reading, so an agent you leave out gets neither. What an agent reads
+also goes to the AI model that agent uses.
+
+## The agent tool
+
+`apple_health_history` reads the person the agent is talking to:
+
+| Parameter | Meaning                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------- |
+| `from`    | First day, `YYYY-MM-DD`. Default: seven days ending at `to`                                  |
+| `to`      | Last day, `YYYY-MM-DD`. Default: the latest stored day                                       |
+| `view`    | `days` lists each day; `compare` gives averages for the period and the same number before it |
+
+## Gateway methods
+
+The app calls these for the person its device is linked to; no parameter can name someone else.
+Each answers `{ days, firstDay, lastDay, updatedAt, agents }`.
+
+| Method                      | Scope            | Parameters                                              |
+| --------------------------- | ---------------- | ------------------------------------------------------- |
+| `apple-health.v1.status`    | `operator.read`  | none                                                    |
+| `apple-health.v1.save`      | `operator.write` | `days`: list of day totals, each with a `date`          |
+| `apple-health.v1.setAgents` | `operator.write` | `agents`: list of agent ids, or `["*"]` for every agent |
+| `apple-health.v1.delete`    | `operator.write` | none; removes every stored day and keeps the agent list |
