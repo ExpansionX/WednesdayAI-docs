@@ -1,9 +1,10 @@
 ---
-summary: "How to measure performance locally: model latency, CLI startup and runtime budget gates"
+summary: "How to measure performance locally: model latency, CLI startup, runtime budget gates and gateway capacity"
 read_when:
   - Measuring or comparing model latency or CLI startup time
   - Checking a change for a performance regression
   - Running the runtime budget gates before a PR
+  - Sizing gateway instances or runner pools
 title: "Measuring performance"
 audience: developer
 ---
@@ -74,6 +75,39 @@ Exit codes:
 - `130` / `143` — interrupted by SIGINT / SIGTERM; the measured gateway is stopped and the temp dir cleaned up before exit.
 
 `--measure-baselines` rewrites `config/perf-budgets.json` with the measured values and writes a dated report under `dev-docs/workstreams/platform-budgets-gates/diagnostics/`. Targets and baselines live in the config — do not copy numbers into docs.
+
+## Gateway load test
+
+Script: `scripts/perf/load-test.ts`
+
+Use it to size instances: it reports how many active sessions one gateway instance carries, the p95 turn latency and the RSS per active session.
+
+```bash
+pnpm build && pnpm test:load
+pnpm test:load --sessions 10,20,40 --max-concurrent 20 --model-ms 3000 --postgres
+```
+
+| Flag               | Default     | Meaning                                                                           |
+| ------------------ | ----------- | --------------------------------------------------------------------------------- |
+| `--sessions`       | `1,5,10,20` | Load levels: how many sessions chat at the same time                              |
+| `--turns`          | `5`         | Turns each session sends, one after the other with no pause                       |
+| `--model-ms`       | `1000`      | How long the stand-in model takes to answer                                       |
+| `--max-concurrent` | `4`         | `agents.defaults.maxConcurrent` of the tested gateway                             |
+| `--p95-limit-ms`   | `5000`      | The slowest p95 turn latency you accept                                           |
+| `--postgres`       | off         | Store sessions in a throwaway Postgres container (needs Docker) instead of SQLite |
+| `--json`           | off         | Print the report as JSON                                                          |
+
+How to read the report:
+
+- **Sessions per instance** is the highest level where no turn failed and p95 stayed within `--p95-limit-ms`. The run stops at the first level that misses. If every level passes, the report says "or more": raise `--sessions`.
+- **p95 turn latency** runs from `chat.send` to the final reply, including the model time and any wait for a free turn slot. When sessions outnumber `--max-concurrent`, the extra turns queue, so that setting often caps an instance before CPU or memory does.
+- **RSS per active session** is the peak RSS under load minus the idle RSS after one warm-up turn, divided by the sessions. Queued sessions cost less than running ones, so size memory with `--max-concurrent` at least as high as the sessions. Instance memory is roughly the idle RSS plus this number times the sessions.
+
+Set `--model-ms` to your model's usual answer time and run on a host the size of your target instance. The stand-in replies with one short text, so long histories, tool calls and channels come on top. The test drives one process that runs the gateway and the turns together. A dedicated `runner` process is not measured separately.
+
+Each level boots its own gateway with a temp state folder, free port, new database and only the stand-in model, then removes them. The gateway does not inherit your shell's `OPENCLAW_*` settings, database URLs or credentials, so a live gateway, live data and paid models are never touched.
+
+Exit codes: `0` the report printed, even when no level met the limit; `2` bad arguments, missing build or a gateway that failed; `130` / `143` interrupted.
 
 ## Web client bundle budget
 
