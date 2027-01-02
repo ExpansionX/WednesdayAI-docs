@@ -265,6 +265,35 @@ trimming, history limits, thinking stripping) are computed per request and never
 Maintenance never deletes conversation rows — it only retires session index entries (see
 [Maintenance](#maintenance)).
 
+### Typed messages and attachment derivations
+
+New user messages store the typed text and ordered attachment references, not the assistant's
+image description, audio transcript, video description or extracted document text. A voice note
+with no typed words stores empty text. Spoken commands continue to use the transcript.
+
+Both backends store derived file text in `ctx_session_entries.attachment_derivations`:
+Postgres uses `JSONB`; SQLite uses JSON in a `TEXT` column. The column is written with the message.
+Each derivation identifies its attachment by media id; collected messages also identify their
+part of the batch. The additive schema update requires no setting or operator migration.
+
+The column's JSON array also holds model-prompt context records next to the file derivations:
+`{type:"message.model-prompt",part,text}` pins a collected-batch item's exact model-facing
+prompt to its batch part, and the same record without `part` pins a single message's whole-body
+prompt (an empty text is valid). They let the model see byte-identical batch and standalone
+framing on the next turn and after a restart. Context records are private model metadata — no
+media id, never shown to a person, never part of the stored message, raw entry or content text.
+
+The message's `__openclaw.savedAsTyped` marker prevents display readers from interpreting literal
+typed text as an old media layout. Model readers rebuild the original model-facing text from
+each message's own derivations. Stored `message`, `raw_entry`, `content_text` and
+`clean_user_message` do not contain that derived text.
+
+Older messages are not rewritten. Only the display view recognizes the old exact media layouts;
+it shows the original words and **No preview** labels, without guessing a file association.
+The model continues to receive older messages as saved.
+
+See [Media message views](/next/build/plugins/contracts#media-message-views) for the SDK contract.
+
 ### Sub-agent and announce output
 
 Sub-agent runs (`sessions_spawn`) and their announce step read the same database the run wrote to,
