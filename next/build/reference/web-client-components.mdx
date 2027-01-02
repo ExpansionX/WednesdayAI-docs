@@ -475,7 +475,7 @@ provider module per concern, each testable without a gateway connection.
 | Transcript display               | `ui/DisplayMenu.tsx`, `ui/ToolDisplay.tsx`, `ui/Thread.tsx`                                                                                                              | none; browser-local preferences                                                                            |
 | Rename, Suggest a title          | `ui/TopBar.tsx`, `app/use-chat-controls.ts`                                                                                                                              | `sessions.patch {label}`, `sessions.title.prepare`                                                         |
 | Send, Stop, Reply                | `ui/Composer.tsx`, `ui/UserMessage.tsx`, `ui/AssistantMessage.tsx`, `app/use-chat-send.ts`                                                                               | `chat.send {replyToId, expectedLeafEntryId, location?}`, `chat.abort`                                      |
-| Steer, Queue                     | `app/use-chat-queue.ts`, `providers/chat-queue-runtime.ts`, `providers/pending-queued-turns.ts`                                                                          | `sessions.steer {location?}`, `sessions.runs.list`                                                         |
+| Steer, Queue                     | `app/use-chat-queue.ts`, `providers/chat-queue-runtime.ts`, `providers/pending-queued-turns.ts`                                                                          | `sessions.steer {location?, replyToId?, replyToTranscriptId?}`, `sessions.runs.list`                       |
 | History, older pages, chat leaf  | `app/use-chat-history.ts`, `app/completed-history-matching.ts`, `app/completed-history-reconcile.ts`, `app/completed-history-placement.ts`, `providers/leaf-tracking.ts` | `chat.history {before}`                                                                                    |
 | Chat list filter, search, paging | `providers/session-list-runtime.ts`, `providers/navigation-preferences.ts`                                                                                               | `sessions.list {agentId, search, includeInternal, sortBy, sortOrder, includeAgentActivity, offset, limit}` |
 | Assistant colours                | `ui/assistant-color.ts`, `providers/gateway-mappers.ts`                                                                                                                  | `agents.list` `identity.color`                                                                             |
@@ -666,21 +666,26 @@ Contracts worth keeping when you change them:
   owns — so two back-to-back foreign appends cannot loop.
 - **Steer and Queue.** While a reply streams, or a queued turn is still waiting, Enter or Send
   steers into the current turn via `sessions.steer` with `mode: "inject"` and `fallback: "queue"`
-  (unless attachments are staged, which inject refuses, in which case it sends `mode: "queue"`).
+  (unless attachments are staged or a reply chip is set, which inject cannot carry, in which case it
+  sends `mode: "queue"`).
   The send menu item "Send after reply" (`composer-send-menu-queue`) and desktop Ctrl/Cmd+Enter send
   `sessions.steer` with `mode: "queue"` and show the turn at once with `message-queued-badge`. Both
   send `fallback: "queue"`. The badge is presentation only; the turn's place in the thread is
   `orderThread`'s derived tail until the run's first frame clears it (see the order bullet below).
-  Neither can carry a reply: the composer refuses both while a reply chip is set,
-  because `sessions.steer` has no `replyToId`. On touch-primary devices (coarse pointer), plain Enter
-  inserts a native newline, and Ctrl/Cmd+Enter runs the primary action (steer while streaming, queue
-  with a staged file, send when idle) instead of queueing. A queued turn is saved in `sessionStorage`
+  A queued reply carries the chip's `replyToId`/`replyToTranscriptId`, and its card shows
+  `message-reply-quote` from the start. If it is refused, `failQueuedMessage` keeps the card,
+  un-queued, with the reason in `message-send-error`, and the draft and chip return to the composer;
+  a refused plain message is removed and reported as a system message. On touch-primary devices
+  (coarse pointer), plain Enter inserts a native newline, and Ctrl/Cmd+Enter runs the primary
+  action (steer while streaming, queue with a staged file or a reply chip, send when idle) instead
+  of queueing. A queued turn is saved in `sessionStorage`
   (`openclaw.web.pendingQueuedTurns.v1`, dropped after 24 hours) until its run drains, so it
   survives a reload or reconnect; `useChatHistory` shows it again only when `sessions.runs.list`
   still reports its run.
 - **Replies.** Only a message with a real entry id (`__openclaw.id`) offers Reply. It sets the
   `replyChip` in the store (`composer-reply`, excerpt up to 140 characters), and the next `chat.send`
-  carries its entry id as `replyToId` and clears the chip, whether or not the send succeeds. The
+  or queued `sessions.steer` carries its entry id as `replyToId` and clears the chip. A failed
+  `chat.send` does not bring the chip back; a refused queued reply does. The
   quote renders from `__openclaw.replyTo` as `message-reply-quote`, live and after a reload.
 - **Chat list.** `SessionListRuntime` owns the assistant filter, the search (debounced 250 ms),
   `loadMore` (the next `offset` is the number of rows already loaded) and the `sessions.changed`
@@ -1102,6 +1107,16 @@ the streaming queue: `startStream(key, agentId)` opens an empty queue, `pushChun
 feeds it (prefetching the next chunk as soon as one exists), and `endStream(key)` closes it once the
 loop has drained. `unlock()` must run synchronously inside the enabling gesture, the same
 AudioContext-resume contract as `start`.
+
+A running `AudioContext` can keep a phone's other audio (music, a podcast) paused or quiet even when
+it is silent, so the player runs it only while a buffer is sounding. Once nothing has sounded for
+`AUDIO_RELEASE_GRACE_MS` (500 ms, `providers/audio-release.ts`) it suspends the context: while the
+model is thinking, between sentences that are not ready, after an `unlock()` with nothing to read,
+and when a read ends, fails or is stopped. The next buffer resumes it. On an app host that offers
+`audio.play` but not `audio.read`, the same grace closes the `audio.begin` conversation with
+`audio.end`, and the next clip opens a new one. With `audio.read` the app owns the audio session.
+Voice mode is different: its microphone stays open for the whole conversation, so the session is
+released when Voice mode ends.
 
 `use-read-aloud.ts` sends the user's voice-and-audio settings with every request: the explicitly
 chosen `readMode` (absent is never sent - the gateway's `messages.tts.naturalize` decides, see

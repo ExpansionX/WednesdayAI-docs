@@ -868,10 +868,22 @@ command allowlist above so a gateway deny still wins. The refusal carries
 - Operators may call `sessions.describe` (`operator.read`; narrow-admitted) with
   `{key, includeDerivedTitles?, includeLastMessage?}` to fetch a single gateway session row:
   `{ "ok": true, "key": "...", "session": <row> }`, where `key` is the session's canonical key and
-  `<row>` has the same fields as that key's `sessions.list` row (including the resolved `model` and
-  `modelProvider`, and `thinkingLevel` and `reasoningLevel` when the session overrides them). The
-  two flags behave as they do on `sessions.list`. An unknown key returns `INVALID_REQUEST` with
-  `details.reason = "session_not_found"` and `details.key` set to the key that was asked for.
+  `<row>` has the same fields as that key's `sessions.list` row. `model` and `modelProvider` name
+  the model the last reply ran on (which may be a fallback), or the resolved model before any
+  reply. `thinkingLevel` and `reasoningLevel` remain the session's stored overrides, absent when
+  unset. Two optional, read-only fields describe the next typed turn:
+  - `selectedModel: { provider: string, model: string }`: the model the turn starts on, using
+    the session's allowed model override, its thread parent's, or the assistant's default.
+  - `thinkingDefault: string`: the thinking level used without a session override, for
+    `selectedModel`, including the Extra-high-to-High adjustment on models without Extra high.
+    When the model catalog is unavailable and the default depends on it, this field is omitted;
+    catalog-independent configured defaults and Claude 4.6's Adaptive default remain available.
+    Both fields are included for narrow-scoped clients. They are not added by `sessions.resolve`.
+    Clear a stored thinking override with `sessions.patch` and `thinkingLevel: null`; never send
+    `"default"` as a level. `chat.history`'s `thinkingLevel` is the stored override or the resolved
+    default for the selected model, rather than a separate default/source pair.
+    The two flags behave as they do on `sessions.list`. An unknown key returns `INVALID_REQUEST` with
+    `details.reason = "session_not_found"` and `details.key` set to the key that was asked for.
 - Operators may call `sessions.compaction.list` (`operator.read`) with `{key}` to list a session's
   durable compaction checkpoints, newest first:
   `{ "ok": true, "key": "...", "checkpoints": [{ "id": "...", "createdAt": "<ISO-8601>", "tokensBefore": 0, "firstKeptEntryId": "..." }] }`.
@@ -958,7 +970,7 @@ command allowlist above so a gateway deny still wins. The refusal carries
   `UNAVAILABLE`. A run the gateway expires on its own timer is announced at once (`stopReason`
   `timeout`) and saves nothing.
 - Operators may call `sessions.steer` (`operator.write`) with
-  `{key, message, mode?, fallback?, idempotencyKey, thinking?, timeoutMs?, attachments?, dictated?, location?}` to deliver
+  `{key, message, mode?, fallback?, idempotencyKey, thinking?, timeoutMs?, attachments?, dictated?, location?, replyToId?, replyToTranscriptId?}` to deliver
   a message to a session that may already be running a turn. `mode` is `inject` (default),
   `interrupt` or `queue`; legacy queue names such as `steer`, `steer-backlog`, `followup` and
   `collect` are rejected. When `mode` is omitted the gateway default
@@ -999,8 +1011,14 @@ command allowlist above so a gateway deny still wins. The refusal carries
   - A `message` that is blank once trimmed returns `INVALID_REQUEST` unless `attachments` is
     non-empty (modes `queue`/`interrupt`; `inject` still refuses attachments). A session whose
     send policy denies the send also returns `INVALID_REQUEST`. `sessions.steer` has no
-    `replyToId` and no `expectedLeafEntryId`: a steered or queued message carries neither a reply
-    reference nor a leaf guard.
+    `expectedLeafEntryId`: a steered or queued message carries no leaf guard.
+  - `replyToId` and `replyToTranscriptId` (both optional) attach the message to the transcript
+    message it replies to, as in `chat.send`. The turn's prompt gets the quoted message, and
+    `chat.history` returns the reference on the stored user message. A message delivered into a
+    running turn cannot carry a reply, so while a run is active `mode: "inject"` applies `fallback`
+    to it: `queue` answers `outcome: "queued"` with `reason: "fallback_queue"`, and `reject`
+    answers `outcome: "rejected"` with `reason: "reply_not_supported_with_inject"`
+    (`run_not_steerable` when the run could not be steered anyway).
   - `dictated` (optional boolean) marks speech-to-text provenance: some or all of `message` was
     dictated. Unless the agent sets `speechInputNote: false`, the turn gets a user-role
     "Speech input (untrusted metadata)" note so the model can
